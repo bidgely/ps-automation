@@ -110,8 +110,11 @@ def fake_starburst_ids(monkeypatch):
         def __init__(self): self.rows = []
         def execute(self, sql):
             calls["sql"] = sql
-            self.rows = [(42,)] if "count(" in sql else [("u-1",), ("u-2",)]
+            self.rows = ([(42,)] if "count(" in sql else
+                         [("11111111-1111-1111-1111-111111111111", "ENABLED")] if "user_status FROM" in sql else
+                         [("u-1",), ("u-2",)])
         def fetchone(self): return self.rows[0]
+        def fetchall(self): return self.rows
         def fetchmany(self, n):
             r, self.rows = self.rows, []
             return r
@@ -303,9 +306,11 @@ def test_end_to_end_automatic(se, mock_jenkins):
 
     rid = run["run_id"]
     assert c.post(f"/api/seasonal/runs/{rid}/trigger", json={}).status_code == 400   # not merged yet
-    assert c.post(f"/api/seasonal/runs/{rid}/refresh").get_json()["run"]["state"] == "READY"
+    assert run["validation"]["ok"], run["validation"]
+    assert c.post(f"/api/seasonal/runs/{rid}/refresh").get_json()["run"]["state"] == "PR_OPEN"   # waits for merge
+    assert c.post(f"/api/seasonal/runs/{rid}/merge").get_json()["run"]["state"] == "READY"
     run = c.post(f"/api/seasonal/runs/{rid}/trigger", json={}).get_json()["run"]
-    assert run["state"] == "QUEUED"
+    assert run["state"] == "QUEUED" and run["validation"]["source"].startswith("master")
     for _ in range(20):
         run = c.post(f"/api/seasonal/runs/{rid}/refresh").get_json()["run"]
         if run["state"] in ("SUCCESS", "FAILED"):
@@ -326,6 +331,7 @@ def test_manual_mode(se, monkeypatch):
     def no_aws(self):
         raise se.IntegrationError("No AWS access.")
     monkeypatch.setattr(se.DevToolsLocator, "live_ips", no_aws)
+    monkeypatch.setattr(se.StarburstClient, "statuses", lambda self, pid, uuids: {u.lower(): "ENABLED" for u in uuids})
     c = app_for(se)
     u = b"11111111-1111-1111-1111-111111111111\n"
     data = form(user_source="upload", pilot_id="10200", env="EU")
@@ -435,6 +441,7 @@ def test_run_history_and_audit_trail(se, monkeypatch):
     for k in ("SEASONAL_GITHUB_TOKEN", "SEASONAL_JENKINS_TOKEN", "SEASONAL_JIRA_TOKEN"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(se.DevToolsLocator, "live_ips", lambda self: ["10.2.3.6"])
+    monkeypatch.setattr(se.StarburstClient, "statuses", lambda self, pid, uuids: {u.lower(): "ENABLED" for u in uuids})
     c = app_for(se)
     data = form(user_source="upload", env="NA")
     data["user_file"] = (io.BytesIO(b"11111111-1111-1111-1111-111111111111\n"), "u.csv")
@@ -553,13 +560,13 @@ def test_api_token_optional_uses_job_default(se, monkeypatch):
     monkeypatch.delenv("SEASONAL_API_TOKEN_CA", raising=False)
     c = app_for(se)
     rid = c.post("/api/seasonal/runs", data=form(env="CA", pilot_id="10300")).get_json()["run"]["run_id"]
-    c.post(f"/api/seasonal/runs/{rid}/refresh")
+    c.post(f"/api/seasonal/runs/{rid}/merge")
     run = c.post(f"/api/seasonal/runs/{rid}/trigger", json={}).get_json()["run"]
     assert run["state"] == "QUEUED" and sent["job"] == "run-script-ca-ps"
     assert "API_TOKEN" not in sent and set(sent) == {"job", "FOLDER", "SCRIPT", "IP", "JIRA_REQUEST_ID"}
     monkeypatch.setenv("SEASONAL_API_TOKEN_CA", "override")
     rid = c.post("/api/seasonal/runs", data=form(env="CA", pilot_id="10301")).get_json()["run"]["run_id"]
-    c.post(f"/api/seasonal/runs/{rid}/refresh")
+    c.post(f"/api/seasonal/runs/{rid}/merge")
     c.post(f"/api/seasonal/runs/{rid}/trigger", json={})
     assert sent["API_TOKEN"] == "override"
 
@@ -620,3 +627,176 @@ def test_installer_reuses_sqs_monitor_client(tmp_path):
     exec(compile(head + fn, "server_test", "exec"), ns)
     assert ns["_seasonal_ec2_client"]("NA2", "us-east-1") == ("NA", "us-east-1", "ec2")
     assert ns["_seasonal_ec2_client"]("CA", "ca-central-1") == ("CA", "ca-central-1", "ec2")
+
+
+# ── validation -> merge -> trigger ────────────────────────────────────────
+
+def _pr_dir(se, tmp_path, run):
+    return tmp_path / "repo" / "prod-one-time-scripts" / run["folder"]
+
+
+def test_validation_passes_and_comments_on_pr(se, tmp_path):
+    import json as _json
+    c = app_for(se)
+    run = c.post("/api/seasonal/runs", data=form()).get_json()["run"]
+    v = run["validation"]
+    assert v["ok"] and v["source"] == f"PR #{run['pr_number']}"
+    names = {ch["name"]: ch["status"] for ch in v["checks"]}
+    assert names["Send time"] == "warn"            # 2031 is > 90 days away, so it asks to check the date
+    for n in ("Files in the PR", "Script unchanged", "Environment", "Event type", "Subscription check",
+              "User files in script", "Script syntax", "User list format", "No duplicate users", "User count",
+              "Users belong to the pilot", "PR target", "No merge conflicts"):
+        assert names[n] == "pass", (n, v["checks"])
+    pr = _json.loads((tmp_path / "repo" / ".prs" / f"{run['pr_number']}.json").read_text())
+    assert "OpsHub validation passed" in pr["comments"][0] and not pr["merged"]
+    assert any(h["msg"].startswith("Validation passed") for h in run["history"])
+
+
+@pytest.mark.parametrize("edit, failing", [
+    (lambda p: p.write_text(p.read_text().replace("-scheduledTime 1950", "-scheduledTime 1700")), {"Script unchanged", "Send time"}),
+    (lambda p: p.write_text(p.read_text().replace("ENV=prod-na-2", "ENV=prod-eu")), {"Script unchanged", "Environment"}),
+    (lambda p: p.write_text(p.read_text().replace("-eventType WINTER_ALERT", "-eventType SUMMER_ALERT")), {"Script unchanged", "Event type"}),
+])
+def test_edited_script_blocks_merge(se, tmp_path, edit, failing):
+    c = app_for(se)
+    run = c.post("/api/seasonal/runs", data=form()).get_json()["run"]
+    assert "-scheduledTime 1950" in (_pr_dir(se, tmp_path, run) / run["script_name"]).read_text()
+    edit(_pr_dir(se, tmp_path, run) / run["script_name"])
+    r = c.post(f"/api/seasonal/runs/{run['run_id']}/merge")       # PR changed -> re-validated -> refused
+    assert r.status_code == 400 and "can’t be merged" in r.get_json()["message"]
+    run = c.get(f"/api/seasonal/runs/{run['run_id']}").get_json()["run"]
+    assert run["state"] == "PR_OPEN" and not run["validation"]["ok"]
+    assert failing <= {ch["name"] for ch in run["validation"]["checks"] if ch["status"] == "fail"}
+
+
+def test_bad_user_list_blocks_merge(se, tmp_path):
+    c = app_for(se)
+    run = c.post("/api/seasonal/runs", data=form()).get_json()["run"]
+    csvp = _pr_dir(se, tmp_path, run) / run["csv_files"][0]
+    lines = csvp.read_text().splitlines()
+    csvp.write_text("uuid\n" + "\n".join(lines + lines[:3]) + "\n")      # header + 3 duplicates
+    run = c.post(f"/api/seasonal/runs/{run['run_id']}/validate", json={}).get_json()["run"]
+    fails = {ch["name"]: ch["detail"] for ch in run["validation"]["checks"] if ch["status"] == "fail"}
+    assert "line 1" in fails["User list format"] and "3 repeated" in fails["No duplicate users"]
+    assert "1,203 rows" in fails["User count"]
+    assert c.post(f"/api/seasonal/runs/{run['run_id']}/merge").status_code == 400
+
+
+def test_users_from_another_pilot_fail(se, monkeypatch):
+    monkeypatch.setattr(se.StarburstClient, "statuses", lambda self, pid, uuids: {u.lower(): "ENABLED" for u in uuids[1:]})
+    c = app_for(se)
+    run = c.post("/api/seasonal/runs", data=form()).get_json()["run"]
+    ch = {x["name"]: x for x in run["validation"]["checks"]}
+    assert ch["Users belong to the pilot"]["status"] == "fail" and "not users of pilot 10106" in ch["Users belong to the pilot"]["detail"]
+    assert not run["validation"]["ok"]
+
+
+def test_extra_file_in_pr_fails(se, tmp_path):
+    import json as _json
+    c = app_for(se)
+    run = c.post("/api/seasonal/runs", data=form()).get_json()["run"]
+    prf = tmp_path / "repo" / ".prs" / f"{run['pr_number']}.json"
+    pr = _json.loads(prf.read_text())
+    (tmp_path / "repo" / "other.sh").write_text("rm -rf /\n")
+    pr["files"].append("other.sh")
+    prf.write_text(_json.dumps(pr))
+    run = c.post(f"/api/seasonal/runs/{run['run_id']}/validate", json={}).get_json()["run"]
+    ch = {x["name"]: x for x in run["validation"]["checks"]}
+    assert ch["Files in the PR"]["status"] == "fail" and "other.sh" in ch["Files in the PR"]["detail"]
+
+
+def test_auto_merge_and_auto_trigger(se, mock_jenkins, monkeypatch):
+    monkeypatch.setenv("SEASONAL_AUTO_MERGE", "1")
+    monkeypatch.setenv("SEASONAL_AUTO_TRIGGER", "1")
+    c = app_for(se)
+    assert c.get("/api/seasonal/config").get_json()["auto_merge"] is True
+    run = c.post("/api/seasonal/runs", data=form()).get_json()["run"]
+    assert run["state"] == "QUEUED" and run["merged_by"] == "OpsHub (auto)"
+    msgs = " | ".join(h["msg"] for h in run["history"])
+    assert "Validation passed" in msgs and "merged to master by OpsHub (auto) automatically" in msgs
+    assert "Triggered run-script-na-2-ps" in msgs
+
+
+def test_auto_merge_skipped_when_validation_fails(se, monkeypatch):
+    monkeypatch.setenv("SEASONAL_AUTO_MERGE", "1")
+    monkeypatch.setattr(se.StarburstClient, "statuses", lambda self, pid, uuids: {})
+    run = app_for(se).post("/api/seasonal/runs", data=form()).get_json()["run"]
+    assert run["state"] == "PR_OPEN" and not run["validation"]["ok"] and run["merged_by"] is None
+
+
+def test_trigger_revalidates_master(se, tmp_path, mock_jenkins):
+    c = app_for(se)
+    run = c.post("/api/seasonal/runs", data=form()).get_json()["run"]
+    rid = run["run_id"]
+    c.post(f"/api/seasonal/runs/{rid}/merge")
+    # someone changes the file on master after the merge
+    csvp = _pr_dir(se, tmp_path, run) / run["csv_files"][0]
+    csvp.write_text(csvp.read_text() + "11111111-1111-1111-1111-111111111111\n")
+    r = c.post(f"/api/seasonal/runs/{rid}/trigger", json={})
+    assert r.status_code == 400 and "Not triggered" in r.get_json()["message"]
+    assert c.get(f"/api/seasonal/runs/{rid}").get_json()["run"]["state"] == "READY"
+
+
+def test_pr_merged_outside_opshub_then_validated_on_trigger(se, tmp_path, mock_jenkins):
+    import json as _json
+    c = app_for(se)
+    run = c.post("/api/seasonal/runs", data=form()).get_json()["run"]
+    prf = tmp_path / "repo" / ".prs" / f"{run['pr_number']}.json"
+    pr = _json.loads(prf.read_text()); pr["merged"] = True; prf.write_text(_json.dumps(pr))
+    run = c.post(f"/api/seasonal/runs/{run['run_id']}/refresh").get_json()["run"]
+    assert run["state"] == "READY"
+    run = c.post(f"/api/seasonal/runs/{run['run_id']}/trigger", json={}).get_json()["run"]
+    assert run["state"] == "QUEUED"
+
+
+def test_starburst_member_query_is_safe(se, fake_starburst_ids):
+    sb = se.StarburstClient("NA2")
+    assert sb.statuses(10106, ["11111111-1111-1111-1111-111111111111", "x' OR '1'='1"]) == {
+        "11111111-1111-1111-1111-111111111111": "ENABLED"}
+    sql = fake_starburst_ids["sql"]
+    assert "pilot_id = 10106" in sql and "'11111111-1111-1111-1111-111111111111'" in sql and "OR '1'" not in sql
+
+
+def test_manual_mode_upload_needs_starburst_check(se, monkeypatch):
+    """Without GitHub the generated files are validated; an uploaded list that
+    can't be checked in Starburst is not allowed through to Jenkins."""
+    monkeypatch.setenv("SEASONAL_DRY_RUN", "0")
+    for k in ("SEASONAL_GITHUB_TOKEN", "SEASONAL_JENKINS_TOKEN", "SEASONAL_JIRA_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    def down(self, pid, uuids):
+        raise se.IntegrationError("Starburst down")
+    monkeypatch.setattr(se.StarburstClient, "statuses", down)
+    c = app_for(se)
+    data = form(user_source="upload", pilot_id="10200", env="EU")
+    data["user_file"] = (io.BytesIO(b"11111111-1111-1111-1111-111111111111\n"), "u.csv")
+    run = c.post("/api/seasonal/runs", data=data, content_type="multipart/form-data").get_json()["run"]
+    assert run["validation"]["source"].startswith("generated files") and not run["validation"]["ok"]
+    c.post(f"/api/seasonal/runs/{run['run_id']}/pr-merged", json={})
+    r = c.post(f"/api/seasonal/runs/{run['run_id']}/trigger", json={"ip_override": "10.2.3.6"})
+    assert r.status_code == 400 and "Users belong to the pilot" in r.get_json()["message"]
+
+
+def test_setup_status_follows_settings(se, monkeypatch):
+    c = app_for(se)
+    monkeypatch.setenv("SEASONAL_DRY_RUN", "0")
+    for k in ("SEASONAL_GITHUB_TOKEN", "SEASONAL_GITHUB_MERGE_TOKEN", "SEASONAL_JENKINS_TOKEN", "SEASONAL_JIRA_TOKEN",
+              "SEASONAL_AUTO_MERGE", "SEASONAL_AUTO_TRIGGER"):
+        monkeypatch.delenv(k, raising=False)
+    def live(self):
+        if self.cfg["code"] in ("CA", "EU"):
+            raise se.IntegrationError("UnauthorizedOperation: not authorized")
+        return ["10.0.0.1"]
+    monkeypatch.setattr(se.DevToolsLocator, "live_ips", live)
+    d = c.get("/api/seasonal/setup?refresh=1").get_json()
+    st = {i["title"]: i for i in d["items"]}
+    assert st["Branch + PR to master"]["status"] == "needed" and st["Jenkins trigger via API"]["owner"].startswith("DevOps")
+    assert st["Merge user for master"]["owner"].startswith("Prabu")
+    dt = st["Live DevTools IP lookup"]
+    assert dt["status"] == "partial" and "CA, EU" in dt["owner"] and "No AWS read access" in dt["detail"]
+    assert st["Ticket updates in Jira"]["status"] == "optional" and d["open_questions"]
+    monkeypatch.setenv("SEASONAL_JENKINS_TOKEN", "t")
+    monkeypatch.setenv("SEASONAL_GITHUB_MERGE_TOKEN", "m")
+    st = {i["title"]: i for i in c.get("/api/seasonal/setup?refresh=1").get_json()["items"]}
+    assert st["Jenkins trigger via API"]["status"] == "done" and st["Merge user for master"]["status"] == "done"
+    import json; body = json.dumps(st)
+    assert '"t"' not in body and '"m"' not in body        # never returns a token
