@@ -28,42 +28,6 @@ async function seLoad() {
     }
   } catch (e) { seMsg('bad', `Couldn’t load Seasonal Email settings: ${e.message}`); }
   seLoadRuns();
-  seLoadSetup(false);
-}
-
-// ─── Setup status & next steps (live from the server's settings) ───
-async function seLoadSetup(force) {
-  const sum = document.getElementById('se-setup-sum'), body = document.getElementById('se-setup-body');
-  if (!sum || !body) return;
-  sum.textContent = force ? 'Checking…' : (sum.textContent || 'Loading…');
-  try {
-    const d = await seCall('/api/seasonal/setup' + (force ? '?refresh=1' : ''));
-    const needed = d.items.filter(i => i.status !== 'done' && i.status !== 'optional');
-    sum.textContent = `${d.ready} of ${d.total} ready · ${needed.length} still needed`;
-    const mark = { done: ['✓', 'var(--success)'], partial: ['!', 'var(--warn)'], question: ['?', 'var(--warn)'], needed: ['○', 'var(--danger)'], optional: ['–', 'var(--muted)'] };
-    const row = (i, full) => {
-      const [ic, col] = mark[i.status] || ['·', 'var(--muted)'];
-      return `<div style="display:flex;gap:10px;padding:7px 0;border-top:1px solid var(--border);">
-        <span style="color:${col};font-weight:700;width:14px;flex:none;">${ic}</span>
-        <div style="flex:1;min-width:0;">
-          <div style="font-size:12.5px;font-weight:500;">${seEsc(i.title)}${i.owner ? ` <span style="font-family:var(--mono);font-size:10.5px;color:var(--accent);margin-left:6px;">${seEsc(i.owner)}</span>` : ''}</div>
-          <div style="font-size:11.5px;color:var(--muted);">${seEsc(i.detail)}</div>
-          ${full && i.meanwhile ? `<div style="font-size:11.5px;margin-top:2px;"><span style="color:var(--warn);">Until then:</span> ${seEsc(i.meanwhile)}</div>` : ''}
-        </div></div>`;
-    };
-    const col = (title, list, full) => `<div style="flex:1;min-width:280px;">
-      <div style="font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:6px 0;">${title}</div>
-      ${list.length ? list.map(i => row(i, full)).join('') : '<div style="font-size:12px;color:var(--muted);padding:6px 0;">Nothing here.</div>'}</div>`;
-    const done = d.items.filter(i => i.status === 'done'), opt = d.items.filter(i => i.status === 'optional');
-    const qs = d.open_questions.map(q => row({ ...q, status: 'question' }, false)).join('');
-    body.innerHTML = `<div style="display:flex;gap:28px;flex-wrap:wrap;">
-        ${col('Working now', done, false)}
-        ${col('Still needed', needed.concat(opt), true)}
-      </div>
-      <div style="font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:14px 0 6px;">Open questions</div>
-      ${qs}
-      <div style="font-size:10.5px;color:var(--muted);margin-top:8px;font-family:var(--mono);">Checked ${seEsc(new Date(d.checked_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }))} · updates by itself as access is added</div>`;
-  } catch (e) { sum.textContent = 'Couldn’t load: ' + e.message; }
 }
 
 function seSelectEnv(code) {
