@@ -775,28 +775,3 @@ def test_manual_mode_upload_needs_starburst_check(se, monkeypatch):
     r = c.post(f"/api/seasonal/runs/{run['run_id']}/trigger", json={"ip_override": "10.2.3.6"})
     assert r.status_code == 400 and "Users belong to the pilot" in r.get_json()["message"]
 
-
-def test_setup_status_follows_settings(se, monkeypatch):
-    c = app_for(se)
-    monkeypatch.setenv("SEASONAL_DRY_RUN", "0")
-    for k in ("SEASONAL_GITHUB_TOKEN", "SEASONAL_GITHUB_MERGE_TOKEN", "SEASONAL_JENKINS_TOKEN", "SEASONAL_JIRA_TOKEN",
-              "SEASONAL_AUTO_MERGE", "SEASONAL_AUTO_TRIGGER"):
-        monkeypatch.delenv(k, raising=False)
-    def live(self):
-        if self.cfg["code"] in ("CA", "EU"):
-            raise se.IntegrationError("UnauthorizedOperation: not authorized")
-        return ["10.0.0.1"]
-    monkeypatch.setattr(se.DevToolsLocator, "live_ips", live)
-    d = c.get("/api/seasonal/setup?refresh=1").get_json()
-    st = {i["title"]: i for i in d["items"]}
-    assert st["Branch + PR to master"]["status"] == "needed" and st["Jenkins trigger via API"]["owner"].startswith("DevOps")
-    assert st["Merge user for master"]["owner"].startswith("Prabu")
-    dt = st["Live DevTools IP lookup"]
-    assert dt["status"] == "partial" and "CA, EU" in dt["owner"] and "No AWS read access" in dt["detail"]
-    assert st["Ticket updates in Jira"]["status"] == "optional" and d["open_questions"]
-    monkeypatch.setenv("SEASONAL_JENKINS_TOKEN", "t")
-    monkeypatch.setenv("SEASONAL_GITHUB_MERGE_TOKEN", "m")
-    st = {i["title"]: i for i in c.get("/api/seasonal/setup?refresh=1").get_json()["items"]}
-    assert st["Jenkins trigger via API"]["status"] == "done" and st["Merge user for master"]["status"] == "done"
-    import json; body = json.dumps(st)
-    assert '"t"' not in body and '"m"' not in body        # never returns a token

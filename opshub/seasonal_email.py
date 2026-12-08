@@ -1536,120 +1536,6 @@ def start_poller(interval: int = None):
 
 # ─── Routes (registered by server.py with OpsHub's own access decorator) ───
 
-# ─── Setup status (shown at the top of the tab) ───────────────────────────
-# Each item's status is worked out from the server's settings, so the panel turns
-# green by itself as access is added. Never returns a secret, only yes/no.
-
-_SETUP_CACHE = {"at": 0.0, "data": None}
-_SETUP_LOCK = threading.Lock()
-SETUP_OPEN_QUESTIONS = [
-    {"title": "Hotfix windows (1:30, 5:00, 8:30)",
-     "detail": "Confirm with Prabu whether the hotfix jobs also run scripts in prod-one-time-scripts/<date>/. "
-               "If they do, a merged seasonal script could run twice (hotfix job + OpsHub trigger). "
-               "Keep auto-merge off until this is answered.",
-     "owner": "Atul + Prabu Madhesan"},
-    {"title": "First test run per environment",
-     "detail": "One run per environment with an uploaded test-user list before the first full send.",
-     "owner": "PS"},
-    {"title": "Manager approval",
-     "detail": "Not built. Decide whether a Delivery/PS Manager must approve before the merge.",
-     "owner": "Atul"},
-]
-
-
-def _devtools_status() -> dict:
-    """Live check of each environment's DevTools server lookup (cached 5 min)."""
-    from concurrent.futures import ThreadPoolExecutor, wait
-
-    def one(code):
-        try:
-            ips = DevToolsLocator(code).live_ips()
-            return {"ok": True, "detail": f"{len(ips)} live server{'s' if len(ips) != 1 else ''}" if ips
-                    else "Lookup works; no server running right now"}
-        except Exception as e:
-            msg = str(e)
-            return {"ok": False, "detail": "No AWS read access to this account" if
-                    re.search(r"AccessDenied|UnauthorizedOperation|AuthFailure|not authorized|credentials", msg, re.I)
-                    else msg[:160]}
-
-    ex = ThreadPoolExecutor(max_workers=len(ENVIRONMENTS))
-    futs = {c: ex.submit(one, c) for c in ENVIRONMENTS}
-    wait(list(futs.values()), timeout=12)
-    ex.shutdown(wait=False)
-    return {c: (f.result() if f.done() else {"ok": False, "detail": "Lookup timed out"}) for c, f in futs.items()}
-
-
-def setup_status(force: bool = False) -> dict:
-    with _SETUP_LOCK:
-        if not force and _SETUP_CACHE["data"] and time.time() - _SETUP_CACHE["at"] < 300:
-            return _SETUP_CACHE["data"]
-    m = modes()
-    has = lambda k: bool(_env(k))
-    try:
-        import starburst_ids
-        sb = {c: v["configured"] for c, v in starburst_ids.get_status().items() if c in ENVIRONMENTS}
-    except Exception:
-        sb = {c: False for c in ENVIRONMENTS}
-    dt = _devtools_status()
-    merge_user = has("SEASONAL_GITHUB_MERGE_TOKEN")
-
-    def item(title, status, detail, owner=None, meanwhile=None):
-        return {"title": title, "status": status, "detail": detail, "owner": owner, "meanwhile": meanwhile}
-
-    sb_missing = [c for c, ok in sb.items() if not ok]
-    dt_missing = [c for c, v in dt.items() if not v["ok"]]
-    items = [
-        item("Seasonal Email tab", "done", "Form, run tracking, Audit, Jenkins console, Run History (admin + PS)."),
-        item("Script and user list generation", "done",
-             f"<pilot>_<season>.sh + .csv (UUIDs only) in {SCRIPTS_DIR()}/<date>/, epoch from IST time."),
-        item("User list from Starburst", "done" if not sb_missing else "partial",
-             "Shared Starburst login set for all environments." if not sb_missing else
-             f"No shared login for {', '.join(sb_missing)}: a personal Starburst login is needed on the form there.",
-             None if not sb_missing else "Atul"),
-        item("Validation before merge and before trigger", "done",
-             "Script, send time, user list, pilot membership (Starburst sample), PR contents. Posted on the PR."),
-        item("Branch + PR to master", "done" if m["github"] else "needed",
-             "OpsHub creates the branch and raises the Utils PR." if m["github"] else
-             "Needs a GitHub token for bidgely/Utils (SEASONAL_GITHUB_TOKEN).",
-             None if m["github"] else "DevOps / SRE",
-             None if m["github"] else "Download the files and raise the PR by hand, then Mark PR Merged."),
-        item("Merge user for master", "done" if merge_user else "needed",
-             "Merge user set (SEASONAL_GITHUB_MERGE_TOKEN)." if merge_user else
-             "A GitHub user allowed to merge to master despite branch protection, as discussed on 8 Dec.",
-             None if merge_user else "Prabu Madhesan (SRE)",
-             None if merge_user else "Merge to master works only if the PR token's user may merge; otherwise merge in GitHub after validation passes."),
-        item("Automatic merge after validation", "done" if _flag("SEASONAL_AUTO_MERGE") else "needed",
-             "On (SEASONAL_AUTO_MERGE=1)." if _flag("SEASONAL_AUTO_MERGE") else
-             "Turn on SEASONAL_AUTO_MERGE=1 once the merge user is set and the hotfix question is answered.",
-             None if _flag("SEASONAL_AUTO_MERGE") else "Atul",
-             None if _flag("SEASONAL_AUTO_MERGE") else "Click Merge to master on the run."),
-        item("Jenkins trigger via API", "done" if m["jenkins"] else "needed",
-             "OpsHub calls run-script-<env>-ps with FOLDER, SCRIPT, IP, JIRA_REQUEST_ID." if m["jenkins"] else
-             "Needs a Jenkins service user + API token that can build the 4 run-script-*-ps jobs.",
-             None if m["jenkins"] else "DevOps (Anvar Shahith)",
-             None if m["jenkins"] else "OpsHub shows the parameter values to copy into the Jenkins job; then Mark Scheduled / Failed."),
-        item("Automatic trigger after merge", "done" if _flag("SEASONAL_AUTO_TRIGGER") else "needed",
-             "On (SEASONAL_AUTO_TRIGGER=1)." if _flag("SEASONAL_AUTO_TRIGGER") else
-             "Turn on SEASONAL_AUTO_TRIGGER=1 after the Jenkins user is set and a test run has worked.",
-             None if _flag("SEASONAL_AUTO_TRIGGER") else "Atul",
-             None if _flag("SEASONAL_AUTO_TRIGGER") else "Click Trigger Jenkins on the run."),
-        item("Live DevTools IP lookup", "done" if not dt_missing else "partial" if len(dt_missing) < len(dt) else "needed",
-             " · ".join(f"{c}: {'✓ ' if v['ok'] else '✕ '}{v['detail']}" for c, v in dt.items()),
-             None if not dt_missing else "DevOps (read-only EC2 role for " + ", ".join(dt_missing) + "; ticket by Atul)",
-             None if not dt_missing else "Type the DevTools IP when triggering (marked as not verified)."),
-        item("Ticket updates in Jira", "done" if m["jira"] else "optional",
-             "Ticket checked and commented at each step." if m["jira"] else
-             "Optional: a Jira account to check the ticket and post updates (SEASONAL_JIRA_EMAIL / TOKEN).",
-             None, None if m["jira"] else "Ticket format is checked only."),
-    ]
-    data = {"items": items, "open_questions": SETUP_OPEN_QUESTIONS, "checked_at": _now(),
-            "ready": sum(i["status"] == "done" for i in items),
-            "total": sum(i["status"] != "optional" for i in items) }
-    with _SETUP_LOCK:
-        _SETUP_CACHE.update(at=time.time(), data=data)
-    return data
-
-
 def register_routes(app, guard, get_user: Callable[[], str], ec2_client_factory=None,
                     run_history_writer=None, poll: bool = True):
     """guard = admin_or_ps_required (same access as HER Revocation).
@@ -1693,10 +1579,6 @@ def register_routes(app, guard, get_user: Callable[[], str], ec2_client_factory=
                         "dry_run": _flag("SEASONAL_DRY_RUN"), "scripts_dir": SCRIPTS_DIR(),
                         "auto_merge": _flag("SEASONAL_AUTO_MERGE"), "auto_trigger": _flag("SEASONAL_AUTO_TRIGGER"),
                         "starburst_shared_login": sb})
-
-    @handle
-    def setup():
-        return jsonify({"status": "ok", **setup_status(force=request.args.get("refresh") == "1")})
 
     @handle
     def do_preview():
@@ -1794,7 +1676,6 @@ def register_routes(app, guard, get_user: Callable[[], str], ec2_client_factory=
         ("/api/seasonal/runs/<run_id>/target", target, ["GET"]),
         ("/api/seasonal/devtools", devtools, ["GET"]),
         ("/api/seasonal/runs/<run_id>/trigger", trigger, ["POST"]),
-        ("/api/seasonal/setup", setup, ["GET"]),
         ("/api/seasonal/runs/<run_id>/validate", validate, ["POST"]),
         ("/api/seasonal/runs/<run_id>/merge", merge, ["POST"]),
         ("/api/seasonal/runs/<run_id>/pr-merged", pr_merged, ["POST"]),
