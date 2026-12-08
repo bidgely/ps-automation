@@ -32,11 +32,15 @@ from __future__ import annotations
 
 import base64
 import csv
+import hashlib
 import io
 import json
 import logging
 import os
+import random
 import re
+import shutil
+import subprocess
 import threading
 import time
 import uuid as uuidlib
@@ -295,8 +299,10 @@ def build_script(*, run_id: str, script_env: str, run_as: str, pilot: dict, even
 
 # ─── Run records ────────────────────────────────────────────────────────────
 
-# PR_OPEN -> READY (merged) -> QUEUED -> RUNNING -> SUCCESS | FAILED
+# PR_OPEN (validated automatically) -> READY (merged) -> QUEUED -> RUNNING -> SUCCESS | FAILED
 # Manual Jenkins: READY -> MANUAL -> SUCCESS | FAILED (marked on the tab)
+# Merge needs a passing validation of the PR's current files; trigger re-validates
+# the files on master (what Jenkins runs) and is refused if that fails.
 POLLED_STATES = {"PR_OPEN", "QUEUED", "RUNNING"}
 
 
@@ -337,6 +343,13 @@ class Run:
     finished_at: Optional[str] = None
     error: Optional[str] = None
     history: list = field(default_factory=list)
+    # Validation of the files in the PR (before merge) and on master (before trigger):
+    # {"ok", "at", "by", "source", "ref", "checks": [{"name", "status", "detail"}]}
+    validation: Optional[dict] = None
+    merged_by: Optional[str] = None
+    merged_at: Optional[str] = None
+    merge_sha: Optional[str] = None
+    auto_merge_tried_ref: Optional[str] = None
 
     def note(self, msg: str):
         self.history.append({"at": _now(), "msg": msg})
@@ -507,28 +520,87 @@ class StarburstClient:
         except Exception as e:
             raise IntegrationError(f"Starburst user list failed: {e}")
 
+    def statuses(self, pilot_id: int, uuids: list) -> dict:
+        """{uuid: user_status} for the given UUIDs that belong to this pilot.
+        A UUID missing from the result isn't a user of this pilot at all."""
+        uuids = [u for u in uuids if UUID_RE.match(u)]       # validated, so safe to inline
+        if not uuids:
+            return {}
+        if _flag("SEASONAL_DRY_RUN"):
+            return {u: "ENABLED" for u in uuids}
+        sql = (f"SELECT lower(CAST(uuid AS VARCHAR)), user_status FROM {self.catalog()}.public.user_meta_data "
+               f"WHERE pilot_id = {int(pilot_id)} AND lower(CAST(uuid AS VARCHAR)) IN ("
+               + ", ".join(f"'{u.lower()}'" for u in uuids) + ")")
+        try:
+            out = {}
+            for u, st in self._run(sql).fetchall():
+                # a user can have several rows; ENABLED wins
+                if out.get(str(u).lower()) != "ENABLED":
+                    out[str(u).lower()] = st
+            return out
+        except (ValidationError, IntegrationError):
+            raise
+        except Exception as e:
+            raise IntegrationError(f"Starburst user check failed: {e}")
+
 
 class GitHubClient:
+    """Branch + PR on bidgely/Utils, validation reads, PR comments and the merge.
+
+    SEASONAL_GITHUB_TOKEN       creates the branch, the PR and the comments.
+    SEASONAL_GITHUB_MERGE_TOKEN optional: the user allowed to merge to master
+                                (falls back to SEASONAL_GITHUB_TOKEN).
+    In dry run the "repo" is a local folder and each PR is a small JSON file in
+    <dry dir>/.prs/, so the whole validate -> merge -> trigger chain can be tried
+    locally (edit a generated file there to see validation catch it)."""
     API = "https://api.github.com"
 
     def __init__(self):
         self.repo = _env("SEASONAL_GITHUB_REPO", "bidgely/Utils")
         self.base = _env("SEASONAL_GITHUB_BASE", "master")
         self.token = _env("SEASONAL_GITHUB_TOKEN")
+        self.merge_token = _env("SEASONAL_GITHUB_MERGE_TOKEN") or self.token
+        self.merge_method = _env("SEASONAL_MERGE_METHOD", "squash")
         self.dry = _flag("SEASONAL_DRY_RUN")
         self.dry_dir = Path(_env("SEASONAL_DRY_RUN_DIR", "/tmp/opshub_seasonal_dryrun"))
 
-    def _call(self, method, path, ok404=False, **kw):
-        if not self.token:
+    def _call(self, method, path, ok404=False, token=None, **kw):
+        token = token or self.token
+        if not token:
             raise IntegrationError("GitHub token is not configured (SEASONAL_GITHUB_TOKEN).")
         r = requests.request(method, f"{self.API}/repos/{self.repo}{path}", timeout=120,
-                             headers={"Authorization": f"Bearer {self.token}",
+                             headers={"Authorization": f"Bearer {token}",
                                       "Accept": "application/vnd.github+json"}, **kw)
         if ok404 and r.status_code == 404:
             return None
         if r.status_code >= 300:
-            raise IntegrationError(f"GitHub {method} {path} failed ({r.status_code}): {r.text[:300]}")
-        return r.json()
+            msg = r.text[:300]
+            try:
+                msg = r.json().get("message", msg)
+            except Exception:
+                pass
+            raise IntegrationError(f"GitHub {method} {path.split('?')[0]} failed ({r.status_code}): {msg}")
+        return r.json() if r.content else {}
+
+    # ── dry-run PR records ──
+    def _dry_pr_path(self, number: int) -> Path:
+        return self.dry_dir / ".prs" / f"{int(number)}.json"
+
+    def _dry_pr(self, number: int) -> dict:
+        p = self._dry_pr_path(number)
+        if not p.exists():
+            raise IntegrationError(f"PR #{number} not found (dry run).")
+        return json.loads(p.read_text())
+
+    def _dry_save(self, number: int, pr: dict):
+        self._dry_pr_path(number).write_text(json.dumps(pr, indent=2))
+
+    def _dry_head(self, pr: dict) -> str:
+        h = hashlib.sha1()
+        for path in sorted(pr["files"]):
+            f = self.dry_dir / path
+            h.update(path.encode() + b"\0" + (f.read_bytes() if f.exists() else b"<missing>") + b"\0")
+        return h.hexdigest()
 
     def existing_files(self, folder: str) -> set:
         """Names already in prod-one-time-scripts/<folder>/ on the base branch."""
@@ -541,7 +613,8 @@ class GitHubClient:
         return {i["name"] for i in items if isinstance(i, dict)}
 
     def open_pr(self, folder: str, files: dict, title: str, body: str, branch: str) -> tuple:
-        """files: {name: (content, executable)} -> (pr_number, pr_url)."""
+        """Creates <branch> from master with the files, and a PR from it to master.
+        files: {name: (content, executable)} -> (pr_number, pr_url)."""
         if self.dry:
             d = self.dry_dir / SCRIPTS_DIR() / folder
             d.mkdir(parents=True, exist_ok=True)
@@ -549,7 +622,12 @@ class GitHubClient:
                 (d / name).write_text(content)
                 if exe:
                     (d / name).chmod(0o755)
-            return 0, f"file://{d}"
+            (self.dry_dir / ".prs").mkdir(parents=True, exist_ok=True)
+            number = len(list((self.dry_dir / ".prs").glob("*.json"))) + 1
+            self._dry_save(number, {"branch": branch, "title": title, "merged": False, "closed": False,
+                                    "files": [f"{SCRIPTS_DIR()}/{folder}/{n}" for n in files],
+                                    "comments": []})
+            return number, f"file://{d}"
         base_sha = self._call("GET", f"/git/ref/heads/{self.base}")["object"]["sha"]
         base_tree = self._call("GET", f"/git/commits/{base_sha}")["tree"]["sha"]
         tree = []
@@ -565,11 +643,84 @@ class GitHubClient:
         pr = self._call("POST", "/pulls", json={"title": title, "head": branch, "base": self.base, "body": body})
         return pr["number"], pr["html_url"]
 
-    def pr_state(self, number: int) -> str:
+    def pr_info(self, number: int) -> dict:
         if self.dry:
-            return "merged"
+            pr = self._dry_pr(number)
+            return {"state": "closed" if (pr["merged"] or pr["closed"]) else "open", "merged": pr["merged"],
+                    "head_sha": self._dry_head(pr), "base": self.base, "mergeable": True,
+                    "merge_commit_sha": pr.get("merge_sha")}
         pr = self._call("GET", f"/pulls/{number}")
-        return "merged" if pr.get("merged") else pr.get("state", "open")
+        return {"state": pr.get("state"), "merged": bool(pr.get("merged")), "head_sha": pr["head"]["sha"],
+                "base": pr["base"]["ref"], "mergeable": pr.get("mergeable"),
+                "merge_commit_sha": pr.get("merge_commit_sha")}
+
+    def pr_state(self, number: int) -> str:
+        info = self.pr_info(number)
+        return "merged" if info["merged"] else info["state"]
+
+    def pr_files(self, number: int) -> list:
+        """[{path, status, sha}] for every file the PR changes."""
+        if self.dry:
+            return [{"path": p, "status": "added" if (self.dry_dir / p).exists() else "removed", "sha": p}
+                    for p in self._dry_pr(number)["files"]]
+        out, page = [], 1
+        while True:
+            items = self._call("GET", f"/pulls/{number}/files?per_page=100&page={page}")
+            out += [{"path": i["filename"], "status": i["status"], "sha": i.get("sha")} for i in items]
+            if len(items) < 100:
+                return out
+            page += 1
+
+    def folder_files(self, folder: str, ref: Optional[str] = None) -> dict:
+        """{name: blob sha} in prod-one-time-scripts/<folder>/ on <ref> (default master)."""
+        if self.dry:
+            d = self.dry_dir / SCRIPTS_DIR() / folder
+            return {p.name: f"{SCRIPTS_DIR()}/{folder}/{p.name}" for p in d.iterdir()} if d.exists() else {}
+        items = self._call("GET", f"/contents/{SCRIPTS_DIR()}/{folder}?ref={ref or self.base}", ok404=True) or []
+        return {i["name"]: i["sha"] for i in items if isinstance(i, dict) and i.get("type") == "file"}
+
+    def read_blob(self, sha: str) -> bytes:
+        if self.dry:
+            return (self.dry_dir / sha).read_bytes()
+        b = self._call("GET", f"/git/blobs/{sha}")
+        return base64.b64decode(b["content"]) if b.get("encoding") == "base64" else b["content"].encode()
+
+    def comment(self, number: int, text: str):
+        """PR comment; failures are logged, never fatal."""
+        try:
+            if self.dry:
+                pr = self._dry_pr(number)
+                pr["comments"].append(text)
+                self._dry_save(number, pr)
+                return
+            self._call("POST", f"/issues/{number}/comments", json={"body": text})
+        except Exception as e:
+            log.warning("PR #%s comment failed: %s", number, e)
+
+    def merge(self, number: int, head_sha: str, title: str) -> str:
+        """Merges only if the PR head is still head_sha (what was validated).
+        Returns the merge commit sha."""
+        if self.dry:
+            pr = self._dry_pr(number)
+            if self._dry_head(pr) != head_sha:
+                raise IntegrationError("The PR changed after it was validated. Validate again.")
+            pr.update(merged=True, merge_sha="dry" + head_sha[:12])
+            self._dry_save(number, pr)
+            return pr["merge_sha"]
+        if not self.merge_token:
+            raise IntegrationError("No GitHub user is set up to merge (SEASONAL_GITHUB_MERGE_TOKEN).")
+        try:
+            r = self._call("PUT", f"/pulls/{number}/merge", token=self.merge_token,
+                           json={"sha": head_sha, "merge_method": self.merge_method, "commit_title": title})
+        except IntegrationError as e:
+            msg = str(e)
+            if "(409)" in msg:
+                raise IntegrationError("The PR changed after it was validated. Validate again.")
+            if "(405)" in msg or "(403)" in msg:
+                raise IntegrationError(f"GitHub didn’t allow the merge: {msg}. The merge user needs "
+                                       f"permission to merge to {self.base} (branch protection).")
+            raise
+        return r.get("sha", "")
 
 
 # server.py sets this to add finished runs to OpsHub's shared Run History tab.
@@ -834,6 +985,7 @@ def create_run(form: dict, upload: Optional[bytes], user: str) -> Run:
         store.save_blob(run.files_zip, buf.getvalue())
         run.note(f"Files ready: add {SCRIPTS_DIR()}/{folder}/{script_name} and its CSV to Utils in a PR.")
         store.save(run)
+        _validate_quietly(run, user, form)
         JiraClient().comment(v["ticket"], _ticket_text(run, "Seasonal email run created in OpsHub", []))
         return run
 
@@ -853,11 +1005,343 @@ def create_run(form: dict, upload: Optional[bytes], user: str) -> Run:
         _add_to_run_history(run)
         store.save(run)
         raise
-    run.note(f"PR opened: {run.pr_url}")
+    run.note(f"PR opened: {run.pr_url} (branch from {gh.base})")
     store.save(run)
     JiraClient().comment(v["ticket"], _ticket_text(run, "Seasonal email run created in OpsHub",
-                                                    [f"PR to review and merge: {run.pr_url}"]))
+                                                    [f"PR: {run.pr_url} (validated by OpsHub before merge)"]))
+    _validate_quietly(run, user, form)
+    _auto_merge(run)
     return run
+
+
+def _validate_quietly(run: Run, user: str, form: Optional[dict] = None):
+    """Validation right after the files are created. A failure to *run* it (GitHub or
+    Starburst unreachable) is noted, not raised: the run exists and can be re-validated."""
+    form = form or {}
+    try:
+        validate_run(run, user, form.get("sb_user"), form.get("sb_password"))
+    except (ValidationError, IntegrationError) as e:
+        run.note(f"Validation couldn’t run: {e} Use Validate on the run to try again.")
+        store.save(run)
+
+
+# ─── Validation (before merge, and again before trigger) ───────────────────
+
+VALIDATE_SAMPLE = lambda: int(_env("SEASONAL_VALIDATE_SAMPLE", "200"))
+_CMD_RE = re.compile(r'"\$TOOL" run(?P<args>.*?)(?:>|$)', re.M)
+_FLAG_RE = re.compile(r'-(\w+) ("[^"]*"|\S+)')
+
+
+def _expected_script(run: Run) -> str:
+    cfg = env_cfg(run.env)
+    return build_script(run_id=run.run_id, script_env=cfg["script_env"], run_as=cfg["run_as"],
+                        pilot={"name": run.pilot_name, "pilot_id": int(run.pilot_id)},
+                        event_type=run.event_type, epoch=run.epoch,
+                        skip_subscription_check=run.skip_subscription_check, csv_files=run.csv_files,
+                        ticket=run.ticket, created_by=run.created_by, user_count=run.user_count)
+
+
+def check_files(run: Run, files: dict, changed: Optional[list] = None, sb_user: Optional[str] = None,
+                sb_password: Optional[str] = None, now_epoch: Optional[int] = None) -> list:
+    """Checks the script and user list(s) for a run. files = {name: bytes}.
+    changed = the PR's changed files ([{path, status}]) when checking a PR.
+    Returns [{name, status: pass|warn|fail, detail}]; any fail blocks merge/trigger."""
+    checks = []
+
+    def add(name, status, detail):
+        checks.append({"name": name, "status": status, "detail": detail})
+
+    cfg = env_cfg(run.env)
+    prefix = f"{SCRIPTS_DIR()}/{run.folder}/"
+    expected = [run.script_name] + list(run.csv_files)
+
+    # 1. The PR holds exactly this run's files, in today's folder, and nothing else.
+    if changed is not None:
+        want = {prefix + n for n in expected}
+        got = {c["path"] for c in changed if c["status"] != "removed"}
+        extra = sorted({c["path"] for c in changed} - want)
+        removed = sorted(c["path"] for c in changed if c["status"] == "removed")
+        missing = sorted(want - got)
+        problems = ([f"unexpected: {', '.join(extra[:5])}"] if extra else []) + \
+                   ([f"deleted: {', '.join(removed[:5])}"] if removed else []) + \
+                   ([f"missing: {', '.join(missing)}"] if missing else [])
+        add("Files in the PR", "fail" if problems else "pass",
+            "; ".join(problems) if problems else f"Only {', '.join(expected)} in {prefix}")
+
+    missing = [n for n in expected if n not in files]
+    if missing:
+        add("Files present", "fail", f"Not found: {', '.join(missing)}")
+
+    # 2. The script.
+    if run.script_name in files:
+        text = files[run.script_name].decode("utf-8", errors="replace")
+        exp = _expected_script(run)
+        if text == exp:
+            add("Script unchanged", "pass", "Same as OpsHub generated it (no hand edits).")
+        else:
+            a, b = text.splitlines(), exp.splitlines()
+            n = next((i for i in range(max(len(a), len(b))) if (a[i:i + 1] or [None]) != (b[i:i + 1] or [None])), 0)
+            add("Script unchanged", "fail",
+                f"Differs from what OpsHub generated at line {n + 1}: "
+                f"{(a[n] if n < len(a) else '<end of file>')[:120]!r}. Create a new run instead of editing the script.")
+
+        def line_value(key):
+            m = re.search(rf"^{key}=\"?([^\"\n]*)\"?$", text, re.M)
+            return m.group(1).strip() if m else None
+
+        env_v = line_value("ENV")
+        add("Environment", "pass" if env_v == cfg["script_env"] else "fail",
+            f"ENV={env_v} (expected {cfg['script_env']} for {run.env})")
+        user_v = line_value("USER")
+        add("Runs as", "pass" if user_v == cfg["run_as"] else "fail", f"USER={user_v} (expected {cfg['run_as']})")
+        tool_v = line_value("TOOL")
+        add("DevTools command", "pass" if tool_v == DEVTOOL_SCRIPT else "fail", f"TOOL={tool_v}")
+
+        cmds = [dict((k, v.strip('"')) for k, v in _FLAG_RE.findall(m.group("args")))
+                for m in _CMD_RE.finditer(text)]
+        if not cmds:
+            add("Seasonal email command", "fail", "No triggerSeasonalEmail command found in the script.")
+        else:
+            when = describe_epoch(run.epoch)
+            times = {c.get("scheduledTime") for c in cmds}
+            lead = int(_env("SEASONAL_MIN_LEAD_MINUTES", "30")) * 60
+            now = now_epoch or int(time.time())
+            if times != {str(run.epoch)}:
+                add("Send time", "fail", f"-scheduledTime {', '.join(sorted(t or '?' for t in times))} "
+                                         f"(expected {run.epoch} = {when['ist']})")
+            elif run.epoch < now + lead:
+                add("Send time", "fail", f"{when['ist']} is less than {lead // 60} minutes away or already passed. "
+                                         "Create a new run with a later time.")
+            elif run.epoch > now + 90 * 86400:
+                add("Send time", "warn", f"{when['ist']} is more than 90 days away. Check the date.")
+            else:
+                add("Send time", "pass", f"{when['ist']} / {when['utc']} (epoch {run.epoch})")
+            ev = {c.get("eventType") for c in cmds}
+            add("Event type", "pass" if ev == {run.event_type} else "fail",
+                f"-eventType {', '.join(sorted(e or '?' for e in ev))} (expected {run.event_type})")
+            skip = {c.get("skipUserSubscriptionsCheck") for c in cmds}
+            want_skip = "true" if run.skip_subscription_check else "false"
+            add("Subscription check", "pass" if skip == {want_skip} else "fail",
+                f"-skipUserSubscriptionsCheck {', '.join(sorted(x or '?' for x in skip))} (expected {want_skip})")
+            proc = {c.get("emailProcessorName") for c in cmds}
+            add("Email processor", "pass" if proc == {EMAIL_PROCESSOR} else "fail",
+                f"-emailProcessorName {', '.join(sorted(x or '?' for x in proc))}")
+            paths = [c.get("filePath", "") for c in cmds]
+            names = [x.split("/")[-1] for x in paths]
+            ok = sorted(names) == sorted(run.csv_files) and all(x.startswith("$DIR/") for x in paths)
+            add("User files in script", "pass" if ok else "fail",
+                f"Each user file once: {', '.join(names)}" if ok else
+                f"Script uses {', '.join(names) or 'none'}; expected {', '.join(run.csv_files)} (each once).")
+
+        if shutil.which("sh"):
+            r = subprocess.run(["sh", "-n"], input=text, capture_output=True, text=True, timeout=30)
+            add("Script syntax", "pass" if r.returncode == 0 else "fail",
+                "sh -n OK" if r.returncode == 0 else r.stderr.strip()[:200])
+
+    # 3. The user list(s).
+    max_rows = MAX_ROWS_PER_FILE()
+    seen, dupes, bad, total, big, sample_pool = set(), 0, [], 0, [], []
+    for name in run.csv_files:
+        if name not in files:
+            continue
+        lines = files[name].decode("utf-8", errors="replace").split("\n")
+        if lines and lines[-1] == "":
+            lines = lines[:-1]
+        if len(lines) > max_rows:
+            big.append(f"{name}: {len(lines):,} rows")
+        for i, line in enumerate(lines, 1):
+            v = line.strip()
+            if not UUID_RE.match(v):
+                if len(bad) < 3:
+                    bad.append(f"{name} line {i}: {v[:40]!r}")
+                elif len(bad) == 3:
+                    bad.append("…")
+                continue
+            total += 1
+            k = v.lower()
+            if k in seen:
+                dupes += 1
+            else:
+                seen.add(k)
+                sample_pool.append(v)
+    if any(n in files for n in run.csv_files):
+        add("User list format", "fail" if bad else "pass",
+            ("Not a UUID: " + "; ".join(bad)) if bad else "One UUID per line, no header, no blank lines.")
+        add("No duplicate users", "fail" if dupes else "pass",
+            f"{dupes:,} repeated UUID(s)" if dupes else f"{len(seen):,} unique users")
+        add("User count", "pass" if total == run.user_count else "fail",
+            f"{total:,} rows in the file(s); the run was created with {run.user_count:,}")
+        add("Rows per file", "fail" if big else "pass",
+            ("Over " + f"{max_rows:,}: " + ", ".join(big)) if big else f"Each file ≤ {max_rows:,} rows")
+
+    # 4. Users really belong to this pilot (random sample, checked in Starburst).
+    if sample_pool:
+        sample = random.sample(sample_pool, min(VALIDATE_SAMPLE(), len(sample_pool)))
+        try:
+            sb = StarburstClient(run.env, sb_user, sb_password)
+            st = sb.statuses(int(run.pilot_id), sample)
+            not_in = [u for u in sample if u.lower() not in st]
+            not_enabled = [u for u in sample if st.get(u.lower()) not in (None, "ENABLED")]
+            if not_in:
+                add("Users belong to the pilot", "fail",
+                    f"{len(not_in)} of {len(sample)} sampled users are not users of pilot {run.pilot_id} "
+                    f"in {run.env} (e.g. {not_in[0]}). Wrong list, pilot or environment?")
+            elif not_enabled:
+                add("Users belong to the pilot", "warn",
+                    f"All {len(sample)} sampled users are in pilot {run.pilot_id}, but {len(not_enabled)} "
+                    f"are no longer ENABLED.")
+            else:
+                add("Users belong to the pilot", "pass",
+                    f"{len(sample)} random users checked in Starburst: all ENABLED in pilot {run.pilot_id}")
+            if run.user_source == "starburst":
+                now_count = sb.count(int(run.pilot_id), run.filters)
+                diff = now_count - run.user_count
+                add("User count still current", "pass" if diff == 0 else "warn",
+                    f"Starburst now returns {now_count:,} ({diff:+,} since the run was created)")
+        except (ValidationError, IntegrationError) as e:
+            add("Users belong to the pilot", "fail" if run.user_source == "upload" else "warn",
+                f"Couldn’t check in Starburst: {e}")
+
+    # 5. Another live run for the same pilot and season (double send?).
+    try:
+        others = [o for o in store.list(limit=200) if o.run_id != run.run_id and o.pilot_id == run.pilot_id
+                  and o.env == run.env and o.event_type == run.event_type
+                  and o.state not in ("CANCELLED", "FAILED", "ERROR") and abs(o.epoch - run.epoch) < 14 * 86400]
+    except IntegrationError:
+        others = []
+    add("Other runs for this pilot", "warn" if others else "pass",
+        ("Also active: " + ", ".join(f"{o.run_id} ({o.state}, {o.send_date} {o.send_time}, {o.user_count:,} users)"
+                                     for o in others[:3]) + ". Make sure users don’t get the email twice.")
+        if others else "No other active run for this pilot and season.")
+
+    # 6. Ticket.
+    if modes()["jira"]:
+        try:
+            t = JiraClient().check(run.ticket, {"name": run.pilot_name, "pilot_id": run.pilot_id})
+            add("Ticket", "warn" if t["warnings"] else "pass",
+                " ".join(t["warnings"]) or f"{run.ticket}: {t['summary']} ({t['status']})")
+        except ValidationError as e:
+            add("Ticket", "fail", str(e))
+        except IntegrationError as e:
+            add("Ticket", "warn", f"Couldn’t check {run.ticket}: {e}")
+    return checks
+
+
+def _validation_summary(v: dict) -> str:
+    fails = [c["name"] for c in v["checks"] if c["status"] == "fail"]
+    warns = [c["name"] for c in v["checks"] if c["status"] == "warn"]
+    if fails:
+        return f"failed: {', '.join(fails)}" + (f" (warnings: {', '.join(warns)})" if warns else "")
+    return "passed" + (f" with warnings: {', '.join(warns)}" if warns else "")
+
+
+def _validation_md(run: Run) -> str:
+    v = run.validation
+    icon = {"pass": "✅", "warn": "⚠️", "fail": "❌"}
+    rows = "\n".join(f"| {icon.get(c['status'], '')} | {c['name']} | {c['detail'].replace('|', '/')} |"
+                     for c in v["checks"])
+    head = "✅ **OpsHub validation passed**" if v["ok"] else "❌ **OpsHub validation failed — do not merge**"
+    return (f"{head} (run `{run.run_id}`, {v['source']}, {v['at']})\n\n| | Check | Result |\n|---|---|---|\n{rows}\n\n"
+            + ("OpsHub will merge this PR to master automatically." if v["ok"] and _flag("SEASONAL_AUTO_MERGE")
+               else "Merge from the OpsHub Seasonal Email tab." if v["ok"]
+               else "Fix the cause and create a new run in OpsHub; edits to this PR are re-checked automatically."))
+
+
+def validate_run(run: Run, user: str, sb_user: Optional[str] = None, sb_password: Optional[str] = None) -> Run:
+    """Validates the files where they are now:
+      - open PR      -> the PR's files (and only those) at its current head
+      - merged       -> the files on master, which is what Jenkins will run
+      - no GitHub    -> the generated files (the PR itself can't be read)"""
+    gh = GitHubClient()
+    changed, pr_checks, is_open_pr = None, [], False
+    expected = [run.script_name] + list(run.csv_files)
+    prefix = f"{SCRIPTS_DIR()}/{run.folder}/"
+    if run.pr_number is not None and modes()["github"]:
+        info = gh.pr_info(run.pr_number)
+        if not info["merged"]:
+            if info["state"] != "open":
+                raise ValidationError(f"PR #{run.pr_number} is closed.")
+            is_open_pr = True
+            source, ref = f"PR #{run.pr_number}", info["head_sha"]
+            changed = gh.pr_files(run.pr_number)
+            files = {c["path"][len(prefix):]: gh.read_blob(c["sha"]) for c in changed
+                     if c["status"] != "removed" and c["path"].startswith(prefix)
+                     and c["path"][len(prefix):] in expected}
+            pr_checks.append({"name": "PR target", "status": "pass" if info["base"] == gh.base else "fail",
+                              "detail": f"Merges into {info['base']} (expected {gh.base})"})
+            m = info.get("mergeable")
+            pr_checks.append({"name": "No merge conflicts",
+                              "status": "pass" if m else "fail" if m is False else "warn",
+                              "detail": "Can be merged" if m else "GitHub reports conflicts" if m is False
+                              else "GitHub is still checking; validate again in a minute"})
+        else:
+            listing = gh.folder_files(run.folder)
+            source = f"{gh.base} (what Jenkins runs)"
+            ref = hashlib.sha1("".join(f"{n}:{listing.get(n)}" for n in expected).encode()).hexdigest()
+            files = {n: gh.read_blob(listing[n]) for n in expected if n in listing}
+    elif run.files_zip:
+        source = "generated files (no GitHub token, so the PR itself isn’t read)"
+        raw = store.get_blob(run.files_zip)
+        ref = hashlib.sha1(raw).hexdigest()
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            files = {n.split("/")[-1]: z.read(n) for n in z.namelist()}
+    else:
+        raise ValidationError("This run has no files to validate.")
+
+    checks = pr_checks + check_files(run, files, changed, sb_user, sb_password)
+    ok = not any(c["status"] == "fail" for c in checks)
+    run.validation = {"ok": ok, "at": _now(), "by": user, "source": source, "ref": ref, "checks": checks}
+    run.note(f"Validation {_validation_summary(run.validation)} — {source}, by {user}.")
+    store.save(run)
+    if is_open_pr:
+        gh.comment(run.pr_number, _validation_md(run))
+    return run
+
+
+def merge_run(run: Run, user: str, auto: bool = False) -> Run:
+    """Merges the run's PR to master, only if the PR's current files passed validation."""
+    if run.state != "PR_OPEN" or run.pr_number is None or not modes()["github"]:
+        raise ValidationError("Only an open PR raised by OpsHub can be merged here.")
+    gh = GitHubClient()
+    info = gh.pr_info(run.pr_number)
+    if info["merged"]:
+        return refresh_run(run)
+    if info["state"] != "open":
+        raise ValidationError(f"PR #{run.pr_number} is closed.")
+    v = run.validation
+    if not v or v.get("ref") != info["head_sha"]:
+        validate_run(run, user)        # PR changed (or never checked): check what will actually be merged
+        v = run.validation
+    if not v["ok"]:
+        raise ValidationError(f"Validation {_validation_summary(v)}. The PR can’t be merged.")
+    title = f"{run.pilot_name} {SEASON.get(run.event_type, run.event_type)} seasonal email – {run.ticket} (OpsHub {run.run_id})"
+    run.merge_sha = gh.merge(run.pr_number, v["ref"], title)
+    run.state, run.merged_by, run.merged_at = "READY", user, _now()
+    run.note(f"PR #{run.pr_number} merged to {gh.base} by {user}" + (" automatically after validation" if auto else "") + ".")
+    store.save(run)
+    JiraClient().comment(run.ticket, _ticket_text(run, "Seasonal email PR validated and merged",
+                                                  [f"PR: {run.pr_url}", f"Merged by: {user}"]))
+    if _flag("SEASONAL_AUTO_TRIGGER"):
+        try:
+            trigger_run(run, "OpsHub (auto, after merge)")
+        except (ValidationError, IntegrationError) as e:
+            run.note(f"Automatic trigger didn’t run: {e} Trigger it from the tab.")
+            store.save(run)
+    return run
+
+
+def _auto_merge(run: Run):
+    """With SEASONAL_AUTO_MERGE=1: merge as soon as the PR's current files pass.
+    Tried once per PR version, so a refused merge isn't retried every minute."""
+    if not (_flag("SEASONAL_AUTO_MERGE") and run.state == "PR_OPEN" and run.validation
+            and run.validation["ok"] and run.auto_merge_tried_ref != run.validation["ref"]):
+        return
+    run.auto_merge_tried_ref = run.validation["ref"]
+    try:
+        merge_run(run, "OpsHub (auto)", auto=True)
+    except (ValidationError, IntegrationError) as e:
+        run.note(f"Automatic merge didn’t happen: {e}")
+        store.save(run)
 
 
 def _add_to_run_history(run: Run):
@@ -889,13 +1373,19 @@ def _add_to_run_history(run: Run):
 def refresh_run(run: Run) -> Run:
     try:
         if run.state == "PR_OPEN" and run.pr_number is not None:
-            st = GitHubClient().pr_state(run.pr_number)
-            if st == "merged":
-                run.state = "READY"
-                run.note("PR merged. Ready to trigger.")
-            elif st == "closed":
+            info = GitHubClient().pr_info(run.pr_number)
+            if info["merged"]:
+                run.state, run.merge_sha = "READY", info.get("merge_commit_sha")
+                run.note("PR merged in GitHub. It’s validated again on master before the trigger.")
+            elif info["state"] == "closed":
                 run.state = "CANCELLED"
                 run.note("PR closed without merging.")
+            elif not run.validation or run.validation.get("ref") != info["head_sha"]:
+                # new or changed PR content: check it again
+                validate_run(run, "OpsHub" if run.validation else run.created_by)
+                _auto_merge(run)
+            else:
+                _auto_merge(run)
         elif run.state == "QUEUED" and run.jenkins_queue_url:
             q = JenkinsClient().queue_status(run.jenkins_queue_url)
             if q.get("cancelled"):
@@ -917,7 +1407,7 @@ def refresh_run(run: Run) -> Run:
                     run, "Seasonal emails scheduled" if ok else "Seasonal email run failed",
                     [f"Jenkins build: {run.jenkins_build_url}"]))
                 _add_to_run_history(run)
-    except (IntegrationError, requests.RequestException) as e:
+    except (ValidationError, IntegrationError, requests.RequestException) as e:
         run.note(f"Status check failed: {e}")
     store.save(run)
     return run
@@ -941,6 +1431,11 @@ def trigger_run(run: Run, user: str, ip_override: Optional[str] = None) -> Run:
         raise ValidationError("Only runs whose PR is merged can be triggered.")
     if run.epoch < int(time.time()) + 60:
         raise ValidationError("The send time has passed. Create a new run with a new time.")
+    # Pre-flight: check the files Jenkins will actually run (master), every time.
+    validate_run(run, user)
+    if not run.validation["ok"]:
+        raise ValidationError(f"Not triggered — validation {_validation_summary(run.validation)} "
+                              f"({run.validation['source']}). See the checks on the run.")
     cfg = env_cfg(run.env)
     loc = DevToolsLocator(run.env)
     ip = loc.resolve(ip_override)
@@ -1041,6 +1536,120 @@ def start_poller(interval: int = None):
 
 # ─── Routes (registered by server.py with OpsHub's own access decorator) ───
 
+# ─── Setup status (shown at the top of the tab) ───────────────────────────
+# Each item's status is worked out from the server's settings, so the panel turns
+# green by itself as access is added. Never returns a secret, only yes/no.
+
+_SETUP_CACHE = {"at": 0.0, "data": None}
+_SETUP_LOCK = threading.Lock()
+SETUP_OPEN_QUESTIONS = [
+    {"title": "Hotfix windows (1:30, 5:00, 8:30)",
+     "detail": "Confirm with Prabu whether the hotfix jobs also run scripts in prod-one-time-scripts/<date>/. "
+               "If they do, a merged seasonal script could run twice (hotfix job + OpsHub trigger). "
+               "Keep auto-merge off until this is answered.",
+     "owner": "Atul + Prabu Madhesan"},
+    {"title": "First test run per environment",
+     "detail": "One run per environment with an uploaded test-user list before the first full send.",
+     "owner": "PS"},
+    {"title": "Manager approval",
+     "detail": "Not built. Decide whether a Delivery/PS Manager must approve before the merge.",
+     "owner": "Atul"},
+]
+
+
+def _devtools_status() -> dict:
+    """Live check of each environment's DevTools server lookup (cached 5 min)."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    def one(code):
+        try:
+            ips = DevToolsLocator(code).live_ips()
+            return {"ok": True, "detail": f"{len(ips)} live server{'s' if len(ips) != 1 else ''}" if ips
+                    else "Lookup works; no server running right now"}
+        except Exception as e:
+            msg = str(e)
+            return {"ok": False, "detail": "No AWS read access to this account" if
+                    re.search(r"AccessDenied|UnauthorizedOperation|AuthFailure|not authorized|credentials", msg, re.I)
+                    else msg[:160]}
+
+    ex = ThreadPoolExecutor(max_workers=len(ENVIRONMENTS))
+    futs = {c: ex.submit(one, c) for c in ENVIRONMENTS}
+    wait(list(futs.values()), timeout=12)
+    ex.shutdown(wait=False)
+    return {c: (f.result() if f.done() else {"ok": False, "detail": "Lookup timed out"}) for c, f in futs.items()}
+
+
+def setup_status(force: bool = False) -> dict:
+    with _SETUP_LOCK:
+        if not force and _SETUP_CACHE["data"] and time.time() - _SETUP_CACHE["at"] < 300:
+            return _SETUP_CACHE["data"]
+    m = modes()
+    has = lambda k: bool(_env(k))
+    try:
+        import starburst_ids
+        sb = {c: v["configured"] for c, v in starburst_ids.get_status().items() if c in ENVIRONMENTS}
+    except Exception:
+        sb = {c: False for c in ENVIRONMENTS}
+    dt = _devtools_status()
+    merge_user = has("SEASONAL_GITHUB_MERGE_TOKEN")
+
+    def item(title, status, detail, owner=None, meanwhile=None):
+        return {"title": title, "status": status, "detail": detail, "owner": owner, "meanwhile": meanwhile}
+
+    sb_missing = [c for c, ok in sb.items() if not ok]
+    dt_missing = [c for c, v in dt.items() if not v["ok"]]
+    items = [
+        item("Seasonal Email tab", "done", "Form, run tracking, Audit, Jenkins console, Run History (admin + PS)."),
+        item("Script and user list generation", "done",
+             f"<pilot>_<season>.sh + .csv (UUIDs only) in {SCRIPTS_DIR()}/<date>/, epoch from IST time."),
+        item("User list from Starburst", "done" if not sb_missing else "partial",
+             "Shared Starburst login set for all environments." if not sb_missing else
+             f"No shared login for {', '.join(sb_missing)}: a personal Starburst login is needed on the form there.",
+             None if not sb_missing else "Atul"),
+        item("Validation before merge and before trigger", "done",
+             "Script, send time, user list, pilot membership (Starburst sample), PR contents. Posted on the PR."),
+        item("Branch + PR to master", "done" if m["github"] else "needed",
+             "OpsHub creates the branch and raises the Utils PR." if m["github"] else
+             "Needs a GitHub token for bidgely/Utils (SEASONAL_GITHUB_TOKEN).",
+             None if m["github"] else "DevOps / SRE",
+             None if m["github"] else "Download the files and raise the PR by hand, then Mark PR Merged."),
+        item("Merge user for master", "done" if merge_user else "needed",
+             "Merge user set (SEASONAL_GITHUB_MERGE_TOKEN)." if merge_user else
+             "A GitHub user allowed to merge to master despite branch protection, as discussed on 8 Dec.",
+             None if merge_user else "Prabu Madhesan (SRE)",
+             None if merge_user else "Merge to master works only if the PR token's user may merge; otherwise merge in GitHub after validation passes."),
+        item("Automatic merge after validation", "done" if _flag("SEASONAL_AUTO_MERGE") else "needed",
+             "On (SEASONAL_AUTO_MERGE=1)." if _flag("SEASONAL_AUTO_MERGE") else
+             "Turn on SEASONAL_AUTO_MERGE=1 once the merge user is set and the hotfix question is answered.",
+             None if _flag("SEASONAL_AUTO_MERGE") else "Atul",
+             None if _flag("SEASONAL_AUTO_MERGE") else "Click Merge to master on the run."),
+        item("Jenkins trigger via API", "done" if m["jenkins"] else "needed",
+             "OpsHub calls run-script-<env>-ps with FOLDER, SCRIPT, IP, JIRA_REQUEST_ID." if m["jenkins"] else
+             "Needs a Jenkins service user + API token that can build the 4 run-script-*-ps jobs.",
+             None if m["jenkins"] else "DevOps (Anvar Shahith)",
+             None if m["jenkins"] else "OpsHub shows the parameter values to copy into the Jenkins job; then Mark Scheduled / Failed."),
+        item("Automatic trigger after merge", "done" if _flag("SEASONAL_AUTO_TRIGGER") else "needed",
+             "On (SEASONAL_AUTO_TRIGGER=1)." if _flag("SEASONAL_AUTO_TRIGGER") else
+             "Turn on SEASONAL_AUTO_TRIGGER=1 after the Jenkins user is set and a test run has worked.",
+             None if _flag("SEASONAL_AUTO_TRIGGER") else "Atul",
+             None if _flag("SEASONAL_AUTO_TRIGGER") else "Click Trigger Jenkins on the run."),
+        item("Live DevTools IP lookup", "done" if not dt_missing else "partial" if len(dt_missing) < len(dt) else "needed",
+             " · ".join(f"{c}: {'✓ ' if v['ok'] else '✕ '}{v['detail']}" for c, v in dt.items()),
+             None if not dt_missing else "DevOps (read-only EC2 role for " + ", ".join(dt_missing) + "; ticket by Atul)",
+             None if not dt_missing else "Type the DevTools IP when triggering (marked as not verified)."),
+        item("Ticket updates in Jira", "done" if m["jira"] else "optional",
+             "Ticket checked and commented at each step." if m["jira"] else
+             "Optional: a Jira account to check the ticket and post updates (SEASONAL_JIRA_EMAIL / TOKEN).",
+             None, None if m["jira"] else "Ticket format is checked only."),
+    ]
+    data = {"items": items, "open_questions": SETUP_OPEN_QUESTIONS, "checked_at": _now(),
+            "ready": sum(i["status"] == "done" for i in items),
+            "total": sum(i["status"] != "optional" for i in items) }
+    with _SETUP_LOCK:
+        _SETUP_CACHE.update(at=time.time(), data=data)
+    return data
+
+
 def register_routes(app, guard, get_user: Callable[[], str], ec2_client_factory=None,
                     run_history_writer=None, poll: bool = True):
     """guard = admin_or_ps_required (same access as HER Revocation).
@@ -1082,7 +1691,12 @@ def register_routes(app, guard, get_user: Callable[[], str], ec2_client_factory=
         return jsonify({"status": "ok", "environments": {c: env_cfg(c)["script_env"] for c in ENVIRONMENTS},
                         "event_types": EVENT_TYPES, "pilots": pilots, "modes": modes(),
                         "dry_run": _flag("SEASONAL_DRY_RUN"), "scripts_dir": SCRIPTS_DIR(),
+                        "auto_merge": _flag("SEASONAL_AUTO_MERGE"), "auto_trigger": _flag("SEASONAL_AUTO_TRIGGER"),
                         "starburst_shared_login": sb})
+
+    @handle
+    def setup():
+        return jsonify({"status": "ok", **setup_status(force=request.args.get("refresh") == "1")})
 
     @handle
     def do_preview():
@@ -1135,6 +1749,17 @@ def register_routes(app, guard, get_user: Callable[[], str], ec2_client_factory=
         return run_json(trigger_run(store.get(run_id), get_user(), body.get("ip_override")))
 
     @handle
+    def validate(run_id):
+        body = request.get_json(silent=True) or {}
+        run = validate_run(store.get(run_id), get_user(), body.get("sb_user"), body.get("sb_password"))
+        _auto_merge(run)
+        return run_json(run)
+
+    @handle
+    def merge(run_id):
+        return run_json(merge_run(store.get(run_id), get_user()))
+
+    @handle
     def pr_merged(run_id):
         body = request.get_json(silent=True) or {}
         return run_json(mark_pr_merged(store.get(run_id), get_user(), body.get("pr_url")))
@@ -1169,6 +1794,9 @@ def register_routes(app, guard, get_user: Callable[[], str], ec2_client_factory=
         ("/api/seasonal/runs/<run_id>/target", target, ["GET"]),
         ("/api/seasonal/devtools", devtools, ["GET"]),
         ("/api/seasonal/runs/<run_id>/trigger", trigger, ["POST"]),
+        ("/api/seasonal/setup", setup, ["GET"]),
+        ("/api/seasonal/runs/<run_id>/validate", validate, ["POST"]),
+        ("/api/seasonal/runs/<run_id>/merge", merge, ["POST"]),
         ("/api/seasonal/runs/<run_id>/pr-merged", pr_merged, ["POST"]),
         ("/api/seasonal/runs/<run_id>/mark", mark, ["POST"]),
         ("/api/seasonal/runs/<run_id>/console", console, ["GET"]),

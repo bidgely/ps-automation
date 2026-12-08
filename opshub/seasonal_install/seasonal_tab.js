@@ -28,6 +28,42 @@ async function seLoad() {
     }
   } catch (e) { seMsg('bad', `Couldn’t load Seasonal Email settings: ${e.message}`); }
   seLoadRuns();
+  seLoadSetup(false);
+}
+
+// ─── Setup status & next steps (live from the server's settings) ───
+async function seLoadSetup(force) {
+  const sum = document.getElementById('se-setup-sum'), body = document.getElementById('se-setup-body');
+  if (!sum || !body) return;
+  sum.textContent = force ? 'Checking…' : (sum.textContent || 'Loading…');
+  try {
+    const d = await seCall('/api/seasonal/setup' + (force ? '?refresh=1' : ''));
+    const needed = d.items.filter(i => i.status !== 'done' && i.status !== 'optional');
+    sum.textContent = `${d.ready} of ${d.total} ready · ${needed.length} still needed`;
+    const mark = { done: ['✓', 'var(--success)'], partial: ['!', 'var(--warn)'], question: ['?', 'var(--warn)'], needed: ['○', 'var(--danger)'], optional: ['–', 'var(--muted)'] };
+    const row = (i, full) => {
+      const [ic, col] = mark[i.status] || ['·', 'var(--muted)'];
+      return `<div style="display:flex;gap:10px;padding:7px 0;border-top:1px solid var(--border);">
+        <span style="color:${col};font-weight:700;width:14px;flex:none;">${ic}</span>
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:12.5px;font-weight:500;">${seEsc(i.title)}${i.owner ? ` <span style="font-family:var(--mono);font-size:10.5px;color:var(--accent);margin-left:6px;">${seEsc(i.owner)}</span>` : ''}</div>
+          <div style="font-size:11.5px;color:var(--muted);">${seEsc(i.detail)}</div>
+          ${full && i.meanwhile ? `<div style="font-size:11.5px;margin-top:2px;"><span style="color:var(--warn);">Until then:</span> ${seEsc(i.meanwhile)}</div>` : ''}
+        </div></div>`;
+    };
+    const col = (title, list, full) => `<div style="flex:1;min-width:280px;">
+      <div style="font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:6px 0;">${title}</div>
+      ${list.length ? list.map(i => row(i, full)).join('') : '<div style="font-size:12px;color:var(--muted);padding:6px 0;">Nothing here.</div>'}</div>`;
+    const done = d.items.filter(i => i.status === 'done'), opt = d.items.filter(i => i.status === 'optional');
+    const qs = d.open_questions.map(q => row({ ...q, status: 'question' }, false)).join('');
+    body.innerHTML = `<div style="display:flex;gap:28px;flex-wrap:wrap;">
+        ${col('Working now', done, false)}
+        ${col('Still needed', needed.concat(opt), true)}
+      </div>
+      <div style="font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:14px 0 6px;">Open questions</div>
+      ${qs}
+      <div style="font-size:10.5px;color:var(--muted);margin-top:8px;font-family:var(--mono);">Checked ${seEsc(new Date(d.checked_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }))} · updates by itself as access is added</div>`;
+  } catch (e) { sum.textContent = 'Couldn’t load: ' + e.message; }
 }
 
 function seSelectEnv(code) {
@@ -261,7 +297,9 @@ async function seCreate() {
   try {
     const { run } = await seCall('/api/seasonal/runs', { method: 'POST', body: seForm() });
     seMsg('ok', seConfig.modes.github
-      ? `PR opened for ${run.script_name}. Merge it, then trigger the run on the right.`
+      ? (run.validation && run.validation.ok
+          ? `PR opened and validated for ${run.script_name}.${seConfig.auto_merge ? ' Merging automatically.' : ' Merge it from the run on the right, then trigger.'}`
+          : `PR opened for ${run.script_name}, but validation ${run.validation ? 'failed' : 'didn’t run'}. See the run on the right.`)
       : `Files ready for ${run.script_name}. Download them from the run on the right, raise the Utils PR, then mark it merged.`);
     sePreviewed = false;
     seLoadRuns();
@@ -269,9 +307,10 @@ async function seCreate() {
   finally { btn.textContent = label; }
 }
 
-const SE_STEPS = [['PR_OPEN', 'PR'], ['READY', 'Merged'], ['QUEUED', 'Triggered'], ['RUNNING', 'Running'], ['SUCCESS', 'Scheduled']];
-function seTrack(state) {
-  const s = state === 'MANUAL' ? 'QUEUED' : state;
+const SE_STEPS = [['PR_OPEN', 'PR'], ['VALID', 'Validated'], ['READY', 'Merged'], ['QUEUED', 'Triggered'], ['RUNNING', 'Running'], ['SUCCESS', 'Scheduled']];
+function seTrack(r) {
+  const state = r.state;
+  const s = state === 'MANUAL' ? 'QUEUED' : (state === 'PR_OPEN' && r.validation && r.validation.ok) ? 'VALID' : state;
   const idx = SE_STEPS.findIndex(x => x[0] === s);
   const failed = ['FAILED', 'ERROR', 'CANCELLED'].includes(state);
   return `<div style="display:flex;flex-wrap:wrap;gap:4px;margin:8px 0;">` + SE_STEPS.map(([k, label], i) => {
@@ -286,7 +325,13 @@ function seRunHTML(r) {
   const id = seEsc(r.run_id);
   const link = (url, text) => url && !url.startsWith('file:') ? `<a href="${seEsc(url)}" target="_blank" rel="noopener" style="color:var(--accent2);">${seEsc(text)}</a>` : '';
   let actions = '';
-  if (r.state === 'PR_OPEN' && r.files_zip) {
+  if (r.state === 'PR_OPEN' && !r.files_zip && r.pr_number != null) {
+    const ok = r.validation && r.validation.ok;
+    actions = `<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center;">
+      <button class="btn btn-outline btn-sm" data-act="validate">${r.validation ? 'Validate Again' : 'Validate'}</button>
+      <button class="btn se-btn-primary btn-sm" data-act="merge" ${ok ? '' : 'disabled title="Validation must pass first"'}>Merge to master</button>
+      ${seConfig && seConfig.auto_merge ? '<span style="font-size:11px;color:var(--muted);">Merges automatically once validation passes</span>' : ''}</div>`;
+  } else if (r.state === 'PR_OPEN' && r.files_zip) {
     actions = `<div style="margin-top:6px;">
       <a href="/api/seasonal/runs/${encodeURIComponent(r.run_id)}/files" style="color:var(--accent2);">Download ${seEsc(r.script_name)} + user file</a>
       <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
@@ -313,8 +358,9 @@ function seRunHTML(r) {
       <div style="font-family:var(--mono);font-size:11px;color:var(--muted);">${seEsc(r.ticket)}</div>
     </div>
     <div style="font-size:11px;color:var(--muted);font-family:var(--mono);margin-top:2px;">${seEsc(r.send_date)} ${seEsc(r.send_time)} IST · ${seEsc(r.folder)}/${seEsc(r.script_name)} · ${seEsc(r.created_by)}</div>
-    ${seTrack(r.state)}
+    ${seTrack(r)}
     ${r.error ? `<div style="font-size:11.5px;color:var(--danger);">${seEsc(r.error)}</div>` : ''}
+    ${seValidationHTML(r)}
     ${actions}
     <div style="display:flex;gap:10px;align-items:center;margin-top:8px;font-size:11.5px;flex-wrap:wrap;">
       ${link(r.pr_url, r.pr_number ? `PR #${r.pr_number}` : 'PR')}
@@ -329,11 +375,36 @@ function seRunHTML(r) {
   </div>`;
 }
 
+// Validation checklist: failures and warnings always shown, passes folded away.
+function seValidationHTML(r) {
+  const v = r.validation;
+  if (!v) return ['PR_OPEN', 'READY'].includes(r.state)
+    ? '<div style="font-size:11.5px;color:var(--muted);margin:4px 0;">Not validated yet.</div>' : '';
+  const icon = { pass: '✓', warn: '!', fail: '✕' };
+  const color = { pass: 'var(--success)', warn: 'var(--warn)', fail: 'var(--danger)' };
+  const row = (c) => `<div style="display:flex;gap:8px;padding:2px 0;"><span style="color:${color[c.status]};width:12px;font-weight:700;">${icon[c.status] || '·'}</span>
+      <span style="min-width:170px;">${seEsc(c.name)}</span><span style="color:var(--muted);">${seEsc(c.detail)}</span></div>`;
+  const loud = v.checks.filter(c => c.status !== 'pass'), quiet = v.checks.filter(c => c.status === 'pass');
+  const fails = v.checks.filter(c => c.status === 'fail').length, warns = v.checks.filter(c => c.status === 'warn').length;
+  const head = v.ok ? `Validation passed${warns ? ` · ${warns} warning${warns > 1 ? 's' : ''}` : ''}` : `Validation failed · ${fails} problem${fails > 1 ? 's' : ''}`;
+  const when = new Date(v.at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return `<div style="margin:6px 0;padding:8px 10px;border-radius:8px;font-size:11.5px;
+      border:1px solid ${v.ok ? 'rgba(62,207,142,0.3)' : 'rgba(245,82,82,0.4)'};background:${v.ok ? 'rgba(62,207,142,0.05)' : 'rgba(245,82,82,0.06)'};">
+    <div style="font-weight:600;color:${v.ok ? 'var(--success)' : 'var(--danger)'};">${head}</div>
+    <div style="color:var(--muted);font-family:var(--mono);font-size:10.5px;margin-bottom:4px;">${seEsc(v.source)} · ${seEsc(when)} · ${seEsc(v.by)}</div>
+    ${loud.map(row).join('')}
+    ${quiet.length ? `<details><summary style="cursor:pointer;color:var(--muted);">${quiet.length} checks passed</summary>${quiet.map(row).join('')}</details>` : ''}
+    ${r.state === 'READY' ? '<div style="color:var(--muted);margin-top:4px;">Checked again on master when you trigger.</div>' : ''}
+  </div>`;
+}
+
 // Who did what and when, for one run (from the run's own history on the server).
 function seAuditHTML(r) {
   const when = (iso) => new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const facts = [
     ['Run ID', r.run_id], ['Created', `${when(r.created_at)} by ${r.created_by}`],
+    r.merged_at ? ['Merged to master', `${when(r.merged_at)} by ${r.merged_by}`] : null,
+    r.validation ? ['Last validation', `${r.validation.ok ? 'passed' : 'failed'} · ${r.validation.source} · ${when(r.validation.at)}`] : null,
     r.triggered_at ? ['Triggered', `${when(r.triggered_at)} by ${r.triggered_by}`] : null,
     r.finished_at ? ['Finished', when(r.finished_at)] : null,
     ['Pilot', `${r.pilot_name} (${r.pilot_id})`], ['Environment', r.env], ['Event', r.event_type],
@@ -364,7 +435,7 @@ function seUpdateStats(runs) {
   const r = runs[0];
   document.getElementById('se-stat-lastrun').textContent = new Date(r.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
   document.getElementById('se-stat-lastrun-sub').textContent = `${r.pilot_name} · ${seSeason(r.event_type)}`;
-  const labels = { PR_OPEN: 'PR Open', READY: 'Merged', QUEUED: 'Triggered', MANUAL: 'In Jenkins', RUNNING: 'Running', SUCCESS: 'Scheduled', FAILED: 'Failed', ERROR: 'Error', CANCELLED: 'Cancelled' };
+  const labels = { PR_OPEN: r.validation ? (r.validation.ok ? 'Validated' : 'Validation Failed') : 'PR Open', READY: 'Merged', QUEUED: 'Triggered', MANUAL: 'In Jenkins', RUNNING: 'Running', SUCCESS: 'Scheduled', FAILED: 'Failed', ERROR: 'Error', CANCELLED: 'Cancelled' };
   const st = document.getElementById('se-stat-status');
   st.textContent = labels[r.state] || r.state;
   st.style.color = r.state === 'SUCCESS' ? 'var(--success)' : ['FAILED', 'ERROR'].includes(r.state) ? 'var(--danger)' : '';
@@ -407,6 +478,12 @@ document.addEventListener('click', async (ev) => {
   try {
     const act = btn.dataset.act;
     if (act === 'refresh') await seCall(`/api/seasonal/runs/${id}/refresh`, { method: 'POST' });
+    if (act === 'validate') { btn.textContent = 'Validating…'; await seCall(`/api/seasonal/runs/${id}/validate`, json({})); }
+    if (act === 'merge') {
+      if (!confirm('Merge this PR to master?\n\nValidation passed on the PR as it is now. After the merge the run can be triggered.')) return;
+      btn.textContent = 'Merging…';
+      await seCall(`/api/seasonal/runs/${id}/merge`, { method: 'POST' });
+    }
     if (act === 'merged') await seCall(`/api/seasonal/runs/${id}/pr-merged`, json({ pr_url: val('[data-pr]') }));
     if (act === 'mark-ok' || act === 'mark-fail')
       await seCall(`/api/seasonal/runs/${id}/mark`, json({ result: act === 'mark-ok' ? 'SUCCESS' : 'FAILED', build_url: val('[data-build]') }));
@@ -415,7 +492,8 @@ document.addEventListener('click', async (ev) => {
       const t = await seCall(`/api/seasonal/runs/${id}/target`);
       if (t.error && !typed) throw new Error(t.error);
       const ip = typed || t.ips[0] || 'none found';
-      if (seConfig.modes.jenkins && !confirm(`Run ${t.job} on DevTools server ${ip} (${t.tag})?\n\nThis schedules real customer emails.`)) return;
+      if (seConfig.modes.jenkins && !confirm(`Run ${t.job} on DevTools server ${ip} (${t.tag})?\n\nThe files on master are validated again first.\nThis schedules real customer emails.`)) return;
+      btn.textContent = 'Validating…';
       await seCall(`/api/seasonal/runs/${id}/trigger`, json({ ip_override: typed }));
     }
     if (act === 'console') {
@@ -424,7 +502,13 @@ document.addEventListener('click', async (ev) => {
       return;
     }
     await seLoadRuns();
-  } catch (e) { out.textContent = e.message; }
+  } catch (e) {
+    // reload so new validation results show, then put the message on the re-drawn run
+    const runId = el.dataset.id;
+    await seLoadRuns();
+    const fresh = document.querySelector(`#se-runs .se-run[data-id="${CSS.escape(runId)}"] [data-out]`);
+    (fresh || out).textContent = e.message;
+  }
   finally { btn.disabled = false; }
 });
 
