@@ -2561,8 +2561,8 @@ function psdMatrix(site, title, fs, key) {
 
 // All open SD tickets per assignee by type, plus each person's open tickets on other boards
 function psdOwners(site, ow) {
-  const mk = 'Sowners';
-  const open = mk in psd.major ? psd.major[mk] : true;
+  const k = 'owners';
+  const open = k in psd.open ? psd.open[k] : true;
   let inner;
   if (!ow || ow.error) {
     inner = `<div class="psd-empty">Could not load the owner table${ow && ow.error ? ' (' + psdEsc(ow.error) + ')' : ''}.</div>`;
@@ -2575,9 +2575,9 @@ function psdOwners(site, ow) {
       <tbody>${ow.all ? line(ow.all, 'psd-all') : ''}${ow.rows.map(r => line(r)).join('')}</tbody></table></div>
       <div class="psd-more">Open tickets in the All SD Tickets filter, split by type. "Internal" counts each person's open tickets on every other board. "Other" is any other type, such as enhancement requests.${ow.truncated ? ' Showing the oldest ' + '500 tickets only.' : ''}</div>`;
   }
-  return `<details class="psd-major" data-m="${mk}"${open ? ' open' : ''}>
-    <summary>All open tickets by owner <span class="psd-total">· ${ow && !ow.error ? psdNum(ow.total, ow.all && ow.all.links.total) + ' tickets' : ''}</span></summary>
-    <div class="psd-body">${inner}</div></details>`;
+  return `<details class="psd-sec wide" data-k="${k}"${open ? ' open' : ''}>
+    <summary>All open tickets by owner<span class="psd-pill">${ow && !ow.error ? psdNum(ow.total, ow.all && ow.all.links.total) + ' tickets' : ''}</span></summary>
+    ${inner}</details>`;
 }
 
 // Tickets grouped by assignee for one section (Action Needed / Pending): a collapsible list per person
@@ -2607,7 +2607,7 @@ function psdRender() {
   const d = psd.data;
   if (!d) return;
   const site = d.site;
-  const html = psdOwners(site, d.owners) + PSD_SECTIONS.map(sec => {
+  const html = PSD_SECTIONS.map(sec => {
     const fs = d.filters.filter(f => f.section === sec.id);
     if (!fs.length) return '';
     const counted = fs.filter(f => !/aging|24h|BII/i.test(f.name));
@@ -2618,7 +2618,7 @@ function psdRender() {
     let extra = '';
     if (sec.id === 'action') {
       const pr = fs.filter(f => /^Action –/.test(f.name));
-      extra = psdMatrix(site, 'Owner workload — action', pr, 'action') + psdByAssignee(site, pr, 'action', 'Tickets by assignee — action');
+      extra = psdOwners(site, d.owners) + psdMatrix(site, 'Owner workload — action', pr, 'action') + psdByAssignee(site, pr, 'action', 'Tickets by assignee — action');
     } else if (sec.id === 'pending') {
       const pr = fs.filter(f => /^Pending –/.test(f.name));
       extra = psdMatrix(site, 'Owner workload — pending', pr, 'pending') + psdByAssignee(site, pr, 'pending', 'Tickets by assignee — pending');
