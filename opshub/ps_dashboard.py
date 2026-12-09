@@ -54,6 +54,23 @@ BII_OPEN_JQL = (
     'AND reporter = 712020:c61697c5-092e-451f-b392-f3f947c61023 AND status != "Under investigation")'
 )
 
+# Product Support team (Jira account ids). Owner tables show only these people, plus
+# unassigned tickets; anyone from another team is left out. Update when the team changes.
+PS_TEAM = {
+    '712020:c61697c5-092e-451f-b392-f3f947c61023': 'Ranjeet Verma',
+    '632800d4140ba0bf6517ab2d': 'Atul Kathavate',
+    '612708b5129802006aee2e9b': 'Darshit Pandey',
+    '612715e6fc550900710c72cb': 'Hemant Bonde',
+    '61761fa03e3753006fe4936e': 'Chaitanya Thulasi',
+    '712020:de221592-b08a-494c-bce3-ecf85e9e9690': 'Guru Prasad Tarasia',
+    '712020:28c9e514-906d-43b4-9dd9-1bb776708e8e': 'Pavan Kumar Shetty',
+    '61483e5976e34d006949f9a1': 'Ayush',
+    '6180c65c860f78006b96c59d': 'Jithin Jose',
+    '712020:a7ba23ce-8dbc-4e62-b3f7-d53840a49256': 'Himangshu Borah',
+    '712020:26df4089-a4d0-4dff-88fa-9bf5ff8a1978': 'Muni Yaswanth Pasupulati',
+}
+PS_TEAM_CLAUSE = ' AND (assignee in (%s) OR assignee is EMPTY)' % ','.join('"%s"' % i for i in PS_TEAM)
+
 # Each entry is a saved Jira filter ('id') or a JQL query ('key' + 'jql').
 FILTERS = [
     # ── Action needed ──
@@ -205,7 +222,9 @@ def _own(aid):
 
 def _fetch_owners(auth):
     """All open SD tickets per assignee, split by type, + their other-board counts."""
-    issues, total, truncated = _search_all(JQL_OPEN, auth)
+    issues, _, truncated = _search_all(JQL_OPEN + PS_TEAM_CLAUSE, auth)
+    issues = [t for t in issues if not t['assigneeId'] or t['assigneeId'] in PS_TEAM]
+    total = len(issues)
     by = {}
     for t in issues:
         o = by.setdefault(t['assigneeId'], {
@@ -247,7 +266,7 @@ def _fetch_owners(auth):
         all_internal = sum(internal.get(i, 0) for i in ids)
     else:
         all_internal_jql, all_internal = None, None
-    return {'rows': rows, 'all': with_links(all_row, JQL_OPEN, all_internal_jql, all_internal),
+    return {'rows': rows, 'all': with_links(all_row, JQL_OPEN + PS_TEAM_CLAUSE, all_internal_jql, all_internal),
             'total': total, 'truncated': truncated, 'error': None}
 
 
@@ -262,7 +281,7 @@ def _fetch_all():
     except Exception as e:
         log.warning('PS dashboard: owners table failed: %s', e)
         owners = {'rows': [], 'all': None, 'total': 0, 'truncated': False, 'error': _err(e)}
-    return {'site': JIRA_SITE, 'updated': int(time.time() * 1000), 'filters': results, 'owners': owners}
+    return {'site': JIRA_SITE, 'updated': int(time.time() * 1000), 'filters': results, 'owners': owners, 'team': list(PS_TEAM)}
 
 
 def get_data(force=False):
