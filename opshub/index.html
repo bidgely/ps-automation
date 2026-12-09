@@ -234,6 +234,8 @@
   .psd-more a { color:var(--accent); }
   .psd-bar-cell { width:90px; }
   .psd-mini { height:6px; border-radius:3px; background:var(--accent); min-width:2px; }
+  .psd-t tr.psd-all td { background:rgba(79,124,255,0.07); font-weight:500; }
+  .psd-total a, .psd-pill a { color:inherit; text-decoration:underline; text-decoration-color:var(--border2); }
   .page { display: none; }
   .page.active { display: block; }
   /* PAGE HEADER */
@@ -2494,9 +2496,18 @@ function psdPrio(p) {
   return `<span class="psd-pr ${c}">${psdEsc(p || '—')}</span>`;
 }
 const psdFilterUrl = (site, id) => `${site}/issues/?filter=${id}`;
+const psdJqlUrl = (site, jql) => `${site}/issues/?jql=${encodeURIComponent(jql)}`;
+// A count that opens its tickets in Jira (plain text when zero or unknown)
+function psdNum(n, url) {
+  if (n == null) return '—';
+  const t = Number(n).toLocaleString('en-US');
+  return url ? `<a href="${psdEsc(url)}" target="_blank" rel="noopener" title="Open these tickets in Jira">${t}</a>` : t;
+}
+
+document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('summary a')) e.stopPropagation(); }, true);
 
 function psdTile(site, f) {
-  return `<a class="psd-tile ${psdTone(f)}" href="${(f.url || psdFilterUrl(site, f.id))}" target="_blank" rel="noopener" title="Open filter ${f.id} in Jira">
+  return `<a class="psd-tile ${psdTone(f)}" href="${f.url || psdFilterUrl(site, f.id)}" target="_blank" rel="noopener" title="Open filter ${f.id} in Jira">
     <div class="n">${f.error ? '—' : f.count.toLocaleString('en-US')}</div><div class="l">${psdEsc(f.name)}${f.error ? ' · ' + psdEsc(f.error) : ''}</div></a>`;
 }
 
@@ -2510,49 +2521,77 @@ function psdTable(site, f) {
     const cls = i.age == null ? '' : i.age >= 14 ? 'old' : i.age >= 7 ? 'mid' : '';
     return `<tr><td class="m"><a href="${site}/browse/${psdEsc(i.key)}" target="_blank" rel="noopener">${psdEsc(i.key)}</a></td>
       <td class="s"><a href="${site}/browse/${psdEsc(i.key)}" target="_blank" rel="noopener" style="color:var(--text)">${psdEsc(i.summary)}</a></td>
-      <td>${psdPrio(i.priority)}</td><td class="n">${psdEsc(i.status)}</td><td class="n">${psdEsc(i.assignee)}</td>
+      <td class="n">${psdEsc(i.type)}</td><td>${psdPrio(i.priority)}</td><td class="n">${psdEsc(i.status)}</td><td class="n">${psdEsc(i.assignee)}</td>
       <td class="m psd-age ${cls}">${i.age == null ? '—' : i.age + 'd'}</td></tr>`;
   }).join('');
   const more = f.count > shown.length
-    ? `<div class="psd-more">Showing ${shown.length} of ${f.count.toLocaleString('en-US')} · <a href="${(f.url || psdFilterUrl(site, f.id))}" target="_blank" rel="noopener">open all in Jira</a></div>` : '';
-  return `<div class="psd-scroll"><table class="psd-t"><thead><tr><th>Key</th><th>Summary</th><th>Priority</th><th>Status</th><th>Assignee</th><th>Age</th></tr></thead><tbody>${body}</tbody></table></div>${more}`;
+    ? `<div class="psd-more">Showing ${shown.length} of ${psdNum(f.count, f.url || psdFilterUrl(site, f.id))} · <a href="${f.url || psdFilterUrl(site, f.id)}" target="_blank" rel="noopener">open all in Jira</a></div>` : '';
+  return `<div class="psd-scroll"><table class="psd-t"><thead><tr><th>Key</th><th>Summary</th><th>Type</th><th>Priority</th><th>Status</th><th>Assignee</th><th>Age</th></tr></thead><tbody>${body}</tbody></table></div>${more}`;
 }
 
 function psdSec(site, f, wide) {
   const k = 'f' + f.id;
   const open = k in psd.open ? psd.open[k] : (!f.error && f.count > 0 && f.count <= 25);
   return `<details class="psd-sec${wide ? ' wide' : ''}" data-k="${k}"${open ? ' open' : ''}>
-    <summary>${psdEsc(f.name)}<span class="psd-pill"><a href="${(f.url || psdFilterUrl(site, f.id))}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${f.error ? '!' : f.count.toLocaleString('en-US')}</a></span></summary>
+    <summary>${psdEsc(f.name)}<span class="psd-pill"><a href="${f.url || psdFilterUrl(site, f.id)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${f.error ? '!' : f.count.toLocaleString('en-US')}</a></span></summary>
     ${psdTable(site, f)}</details>`;
 }
 
-// Owner × priority workload for a set of three priority filters
+// Owner × priority workload for a set of three priority filters; every count opens its tickets
 function psdMatrix(site, title, fs, key) {
   const cols = fs.map(f => (/blocker/i.test(f.name) ? 'Blocker' : /critical/i.test(f.name) ? 'Critical' : 'Normal'));
   const by = {};
   fs.forEach((f, ci) => (f.issues || []).forEach(i => {
-    const o = by[i.assignee] || (by[i.assignee] = [0, 0, 0]);
-    o[ci]++;
+    const o = by[i.assignee] || (by[i.assignee] = { id: i.assigneeId || '', c: [0, 0, 0] });
+    o.c[ci]++;
   }));
-  const owners = Object.entries(by).map(([n, c]) => ({ n, c, t: c[0] + c[1] + c[2] })).sort((a, b) => b.t - a.t);
+  const owners = Object.entries(by).map(([n, o]) => ({ n, id: o.id, c: o.c, t: o.c[0] + o.c[1] + o.c[2] })).sort((a, b) => b.t - a.t);
   const max = owners.length ? owners[0].t : 1;
+  const own = (id) => id ? ` AND assignee = "${id}"` : ' AND assignee is EMPTY';
+  const ids = fs.map(f => f.id).join(',');
   const k = 'm' + key;
   const open = k in psd.open ? psd.open[k] : true;
-  const body = owners.map(o => `<tr><td>${psdEsc(o.n)}</td>${o.c.map(v => `<td class="m">${v || '·'}</td>`).join('')}
-    <td class="m"><b>${o.t}</b></td><td class="psd-bar-cell"><div class="psd-mini" style="width:${Math.max(3, o.t / max * 100)}%"></div></td></tr>`).join('');
-  return `<details class="psd-sec" data-k="${k}"${open ? ' open' : ''}><summary>${psdEsc(title)}<span class="psd-pill">${owners.reduce((s, o) => s + o.t, 0)}</span></summary>
+  const body = owners.map(o => `<tr><td>${psdEsc(o.n)}</td>
+    ${o.c.map((v, ci) => `<td class="m">${v ? psdNum(v, psdJqlUrl(site, `filter = ${fs[ci].id}${own(o.id)}`)) : '·'}</td>`).join('')}
+    <td class="m"><b>${psdNum(o.t, psdJqlUrl(site, `filter in (${ids})${own(o.id)}`))}</b></td>
+    <td class="psd-bar-cell"><div class="psd-mini" style="width:${Math.max(3, o.t / max * 100)}%"></div></td></tr>`).join('');
+  return `<details class="psd-sec" data-k="${k}"${open ? ' open' : ''}><summary>${psdEsc(title)}<span class="psd-pill">${psdNum(owners.reduce((s, o) => s + o.t, 0), psdJqlUrl(site, `filter in (${ids})`))}</span></summary>
     ${owners.length ? `<div class="psd-scroll"><table class="psd-t"><thead><tr><th>Owner</th>${cols.map(c => `<th>${c}</th>`).join('')}<th>Total</th><th></th></tr></thead><tbody>${body}</tbody></table></div>` : '<div class="psd-empty">No tickets.</div>'}</details>`;
+}
+
+// All open SD tickets per assignee by type, plus each person's open tickets on other boards
+function psdOwners(site, ow) {
+  const mk = 'Sowners';
+  const open = mk in psd.major ? psd.major[mk] : true;
+  let inner;
+  if (!ow || ow.error) {
+    inner = `<div class="psd-empty">Could not load the owner table${ow && ow.error ? ' (' + psdEsc(ow.error) + ')' : ''}.</div>`;
+  } else {
+    const line = (r, cls) => `<tr class="${cls || ''}"><td>${psdEsc(r.assignee)}</td>
+      <td class="m">${psdNum(r.incident, r.links.incident)}</td><td class="m">${psdNum(r.sr, r.links.sr)}</td>
+      <td class="m">${psdNum(r.utility_task, r.links.utility_task)}</td><td class="m">${psdNum(r.other, r.links.other)}</td>
+      <td class="m"><b>${psdNum(r.total, r.links.total)}</b></td><td class="m">${psdNum(r.internal, r.links.internal)}</td></tr>`;
+    inner = `<div class="psd-scroll"><table class="psd-t"><thead><tr><th>Owner</th><th>Incident</th><th>Service Request</th><th>Utility Task</th><th>Other</th><th>All SD tickets</th><th>Internal (other boards)</th></tr></thead>
+      <tbody>${ow.all ? line(ow.all, 'psd-all') : ''}${ow.rows.map(r => line(r)).join('')}</tbody></table></div>
+      <div class="psd-more">Open tickets in the All SD Tickets filter, split by type. "Internal" counts each person's open tickets on every other board. "Other" is any other type, such as enhancement requests.${ow.truncated ? ' Showing the oldest ' + '500 tickets only.' : ''}</div>`;
+  }
+  return `<details class="psd-major" data-m="${mk}"${open ? ' open' : ''}>
+    <summary>All open tickets by owner <span class="psd-total">· ${ow && !ow.error ? psdNum(ow.total, ow.all && ow.all.links.total) + ' tickets' : ''}</span></summary>
+    <div class="psd-body">${inner}</div></details>`;
 }
 
 function psdRender() {
   const d = psd.data;
   if (!d) return;
   const site = d.site;
-  const byName = (re) => d.filters.find(f => re.test(f.name));
-  const html = PSD_SECTIONS.map(sec => {
+  const html = psdOwners(site, d.owners) + PSD_SECTIONS.map(sec => {
     const fs = d.filters.filter(f => f.section === sec.id);
     if (!fs.length) return '';
-    const total = fs.filter(f => !/aging|24h|BII/i.test(f.name)).reduce((s, f) => s + (f.count || 0), 0);
+    const counted = fs.filter(f => !/aging|24h|BII/i.test(f.name));
+    const uniq = new Set(); counted.forEach(f => (f.issues || []).forEach(i => uniq.add(i.key)));
+    const clipped = counted.some(f => f.truncated || f.error);
+    const total = clipped ? counted.reduce((s, f) => s + (f.count || 0), 0) : uniq.size;
+    const totalUrl = psdJqlUrl(site, `filter in (${counted.map(f => f.id).join(',')})`);
     let extra = '';
     if (sec.id === 'action') {
       const pr = fs.filter(f => /^Action –/.test(f.name));
@@ -2565,7 +2604,7 @@ function psdRender() {
     const mk = 'S' + sec.id;
     const open = mk in psd.major ? psd.major[mk] : true;
     return `<details class="psd-major" data-m="${mk}"${open ? ' open' : ''}>
-      <summary>${psdEsc(sec.title)} <span class="psd-total">· ${total.toLocaleString('en-US')} tickets</span></summary>
+      <summary>${psdEsc(sec.title)} <span class="psd-total">· ${psdNum(total, totalUrl)} tickets</span></summary>
       <div class="psd-body"><div class="psd-tiles">${fs.map(f => psdTile(site, f)).join('')}</div>
       <div class="psd-cols">${lists}</div></div></details>`;
   }).join('');
@@ -2628,9 +2667,16 @@ document.getElementById('psd-root').addEventListener('toggle', (ev) => {
 // Sample data for ?psdemo=1 (no Jira needed)
 function psdDemo() {
   const now = Date.now(), iso = (d) => new Date(now - d * 864e5).toISOString().replace('Z', '+0000');
-  const mk = (n, who, pri, d) => Array.from({ length: n }, (_, i) => ({ key: 'PS-' + (1000 + i + d), summary: 'Sample ticket ' + (i + 1) + ' for ' + who, priority: pri, status: 'In Progress', assignee: who, created: iso(d + i) }));
+  const TY = ['Incident', 'Service Request', 'Utility Task'];
+  const mk = (n, who, pri, d) => Array.from({ length: n }, (_, i) => ({ key: 'PS-' + (1000 + i + d), summary: 'Sample ticket ' + (i + 1) + ' for ' + who, priority: pri, status: 'In Progress', type: TY[(i + d) % 3], assignee: who, assigneeId: who === 'Unassigned' ? '' : 'id-' + who, created: iso(d + i) }));
   const F = (id, name, section, issues) => ({ id, name, section, count: issues.length, issues, error: null });
-  return { site: 'https://bidgely.atlassian.net', updated: now, filters: [
+  const L = 'https://bidgely.atlassian.net/issues/?jql=sample';
+  const O = (assignee, inc, sr, ut, oth, internal) => ({ assignee, assigneeId: 'id-' + assignee, incident: inc, sr, utility_task: ut, other: oth, total: inc + sr + ut + oth, internal, links: { incident: L, sr: L, utility_task: L, other: L, total: L, internal: internal == null ? null : L } });
+  return { site: 'https://bidgely.atlassian.net', updated: now,
+    owners: { error: null, truncated: false, total: 114,
+      all: O('All owners', 58, 27, 20, 9, 2305),
+      rows: [O('Pavan Kumar Shetty', 18, 6, 4, 1, 412), O('Atul R Kathavate', 11, 8, 3, 2, 96), O('Jithin Jose', 9, 3, 7, 3, 1180), O('Chaitanya Kumar Thulasi', 8, 4, 2, 0, 120), O('Hemant Bonde', 6, 3, 3, 2, 87), O('Unassigned', 6, 3, 1, 1, null)] },
+    filters: [
     F(34518, 'Unassigned', 'action', mk(3, 'Unassigned', 'Major', 2)),
     F(46986, 'Action – Blocker', 'action', mk(2, 'Asha', 'Blocker', 1)),
     F(46987, 'Action – Critical', 'action', mk(4, 'Ravi', 'Critical', 5)),
