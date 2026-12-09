@@ -56,7 +56,7 @@ BII_OPEN_JQL = (
 
 # Product Support + Customer Success (Jira account ids). The owner table shows only these people,
 # plus unassigned tickets; anyone from another team is left out. Update when the team changes.
-PS_TEAM = {
+PS_MEMBERS = {
     '712020:c61697c5-092e-451f-b392-f3f947c61023': 'Ranjeet Verma',
     '632800d4140ba0bf6517ab2d': 'Atul Kathavate',
     '612708b5129802006aee2e9b': 'Darshit Pandey',
@@ -68,7 +68,10 @@ PS_TEAM = {
     '6180c65c860f78006b96c59d': 'Jithin Jose',
     '712020:a7ba23ce-8dbc-4e62-b3f7-d53840a49256': 'Himangshu Borah',
     '712020:26df4089-a4d0-4dff-88fa-9bf5ff8a1978': 'Muni Yaswanth Pasupulati',
-    # Customer Success (CSMs) -- they raise and follow up tickets with Product Support
+}
+# Customer Success (CSMs) -- they raise and follow up tickets with Product Support.
+# Shown in the owner table, but without the "internal other boards" count.
+CSM_MEMBERS = {
     '5fa0e1d89e35e50068a0ec05': 'Hannah Courtney',
     '712020:f443f614-fa37-4cb3-9836-3a5d1e03a0b9': 'Katrina Edgington',
     '712020:dd82ec8d-1870-4c1f-b48d-bb982eb8d062': 'Janette Sticher',
@@ -80,6 +83,7 @@ PS_TEAM = {
     '636a1dcbc383ad8421463ffa': 'Erlind Dhami',
     '63617d3476b91b62562f3d4c': 'Meredith Mcgowan',
 }
+PS_TEAM = dict(PS_MEMBERS, **CSM_MEMBERS)
 PS_TEAM_CLAUSE = ' AND (assignee in (%s) OR assignee is EMPTY)' % ','.join('"%s"' % i for i in PS_TEAM)
 
 # Each entry is a saved Jira filter ('id') or a JQL query ('key' + 'jql').
@@ -245,7 +249,8 @@ def _fetch_owners(auth):
         o[k] += 1
         o['total'] += 1
     owners = sorted(by.values(), key=lambda o: (-o['total'], o['assignee']))
-    ids = [o['assigneeId'] for o in owners if o['assigneeId']]
+    # "Internal" (open tickets on other boards) is only tracked for the Product Support team
+    ids = [o['assigneeId'] for o in owners if o['assigneeId'] in PS_MEMBERS]
     internal = _internal_counts(ids, auth) if ids else {}
 
     def with_links(o, base_jql, internal_jql, internal_count):
@@ -265,8 +270,8 @@ def _fetch_owners(auth):
     for o in owners:
         aid = o['assigneeId']
         rows.append(with_links(o, JQL_OPEN + _own(aid),
-                               JQL_NOT_SD_OPEN + _own(aid) if aid else None,
-                               internal.get(aid) if aid else None))
+                               JQL_NOT_SD_OPEN + _own(aid) if aid in PS_MEMBERS else None,
+                               internal.get(aid) if aid in PS_MEMBERS else None))
     all_row = {'assignee': 'All owners', 'assigneeId': '',
                'incident': sum(o['incident'] for o in owners), 'sr': sum(o['sr'] for o in owners),
                'utility_task': sum(o['utility_task'] for o in owners), 'other': sum(o['other'] for o in owners),
