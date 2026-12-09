@@ -528,6 +528,9 @@
   <div class="nav-tab" data-tab="runbook" onclick="switchTab('runbook')">
     <span class="tab-icon">✦</span> Runbook Creation
   </div>
+  <div class="nav-tab" data-tab="nisc" onclick="window.location.href='/nisc'">
+    <span class="tab-icon">⬡</span> NISC Onboarding
+  </div>
   <div class="nav-tab" data-tab="admin" id="admin-tab" onclick="switchTab('admin')" style="display:none;margin-left:auto;">
     <span class="tab-icon">⚙</span> Run History
   </div>
@@ -1821,8 +1824,8 @@
 // not actual access to the dispatch/data routes.
 // 'herrevoke' is admin + PS (user role) — not delivery.
 const ROLE_CONFIG = {
-  admin:    { tabs: ['rerun','disagg','ratecomp','herrevoke','bctracker','bc','runbook','admin'], queueFilter: null },
-  user:     { tabs: ['rerun','disagg','ratecomp','herrevoke','bctracker','bc','runbook','admin'], queueFilter: null },
+  admin:    { tabs: ['rerun','disagg','ratecomp','herrevoke','bctracker','bc','runbook','nisc','admin'], queueFilter: null },
+  user:     { tabs: ['rerun','disagg','ratecomp','herrevoke','bctracker','bc','runbook','nisc','admin'], queueFilter: null },
   delivery: { tabs: ['rerun'],                                            queueFilter: 'priority' },
 };
 
@@ -2093,6 +2096,109 @@ function switchTab(tab) {
   if (tab === 'admin') { fetchRunLog().then(() => { updateAdminStats(); renderAdminTable(); }); }
   if (tab === 'bctracker' && !bctData) loadBcTracker();
   if (tab === 'herrevoke') { herLoadTokenStatus(); herLoadAuditLog(); herUpdateStats(); herStarburstRefreshStatus(); }
+}
+
+async function niscFetchJSON(url, options) {
+  const resp = await fetch(url, options);
+  const data = await resp.json();
+  return { ok: resp.ok, data };
+}
+
+async function niscSaveToken() {
+  const token = document.getElementById('nisc-token-input').value.trim();
+  const statusEl = document.getElementById('nisc-token-status');
+  if (!token) { statusEl.textContent = 'Enter a token first.'; return; }
+  statusEl.textContent = 'Saving...';
+  const { ok, data } = await niscFetchJSON('/api/nisc/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
+  statusEl.textContent = ok ? 'Token saved.' : ('Error: ' + (data.message || 'unknown'));
+  document.getElementById('nisc-token-input').value = ''; // never leave it visible
+}
+
+async function niscCheckTokenStatus() {
+  const statusEl = document.getElementById('nisc-token-status');
+  statusEl.textContent = 'Checking...';
+  const { ok, data } = await niscFetchJSON('/api/nisc/token/status');
+  statusEl.textContent = ok
+    ? (data.has_token ? 'A token is currently saved.' : 'No token saved yet.')
+    : ('Error: ' + (data.message || 'unknown'));
+}
+
+function niscTicketKey() {
+  return document.getElementById('nisc-ticket-key').value.trim();
+}
+
+async function niscParseTicket() {
+  const key = niscTicketKey();
+  const summary = document.getElementById('nisc-summary').value;
+  const description = document.getElementById('nisc-description').value;
+  const resultEl = document.getElementById('nisc-parse-result');
+  if (!key) { resultEl.textContent = 'Enter a ticket key first.'; return; }
+  resultEl.textContent = 'Parsing...';
+  const { data } = await niscFetchJSON(`/api/nisc/tickets/${encodeURIComponent(key)}/parse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ description, summary }),
+  });
+  resultEl.textContent = JSON.stringify(data, null, 2);
+}
+
+async function niscCreateCluster() {
+  const key = niscTicketKey();
+  const dryRun = document.getElementById('nisc-cluster-dry-run').checked;
+  const resultEl = document.getElementById('nisc-cluster-result');
+  if (!key) { resultEl.textContent = 'Enter a ticket key first.'; return; }
+  resultEl.textContent = 'Creating cluster' + (dryRun ? ' (dry run)...' : ' (LIVE)...');
+  const { data } = await niscFetchJSON(`/api/nisc/tickets/${encodeURIComponent(key)}/create-cluster`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dry_run: dryRun }),
+  });
+  resultEl.textContent = JSON.stringify(data, null, 2);
+}
+
+async function niscMapCluster() {
+  const key = niscTicketKey();
+  const dryRun = document.getElementById('nisc-cluster-dry-run').checked;
+  const resultEl = document.getElementById('nisc-cluster-result');
+  if (!key) { resultEl.textContent = 'Enter a ticket key first.'; return; }
+  resultEl.textContent = 'Mapping cluster' + (dryRun ? ' (dry run)...' : ' (LIVE)...');
+  const { data } = await niscFetchJSON(`/api/nisc/tickets/${encodeURIComponent(key)}/map-cluster`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dry_run: dryRun }),
+  });
+  resultEl.textContent = JSON.stringify(data, null, 2);
+}
+
+async function niscGetConfigsByClusterId() {
+  const clusterId = document.getElementById('nisc-raw-cluster-id').value.trim();
+  const resultEl = document.getElementById('nisc-configs-result');
+  if (!clusterId) { resultEl.textContent = 'Paste a clusterId first.'; return; }
+  resultEl.textContent = 'Fetching...';
+  const { data } = await niscFetchJSON(`/api/nisc/cluster-configs/${encodeURIComponent(clusterId)}`);
+  resultEl.textContent = JSON.stringify(data, null, 2);
+}
+
+async function niscGetConfigsByTicket() {
+  const key = niscTicketKey();
+  const resultEl = document.getElementById('nisc-configs-result');
+  if (!key) { resultEl.textContent = 'Enter a ticket key first.'; return; }
+  resultEl.textContent = 'Fetching...';
+  const { data } = await niscFetchJSON(`/api/nisc/tickets/${encodeURIComponent(key)}/cluster-configs`);
+  resultEl.textContent = JSON.stringify(data, null, 2);
+}
+
+async function niscDiffConfigs() {
+  const key = niscTicketKey();
+  const resultEl = document.getElementById('nisc-configs-result');
+  if (!key) { resultEl.textContent = 'Enter a ticket key first.'; return; }
+  resultEl.textContent = 'Comparing against target spec...';
+  const { data } = await niscFetchJSON(`/api/nisc/tickets/${encodeURIComponent(key)}/cluster-configs/diff`);
+  resultEl.textContent = JSON.stringify(data, null, 2);
 }
 
 // ─── SHARED BATCH HELPER ───────────────────────────────────────
@@ -4822,5 +4928,84 @@ function downloadRunbook() {
   a.click();
 }
 </script>
+<div class="nav-tab" data-tab="nisc" onclick="switchTab('nisc')">
+  <span class="tab-icon">⬡</span> NISC Onboarding
+</div>
+
+<!-- ============ NISC Onboarding page panel ============ -->
+<!-- Insert alongside the other `<div class="page" id="page-X">` blocks -
+     order doesn't matter, switchTab() shows/hides via the "active" class. -->
+<!-- ============ NISC Onboarding page panel ============ -->
+<div class="page" id="page-nisc">
+  <h2>NISC Onboarding</h2>
+  <p style="font-size:12px;color:var(--muted);margin-bottom:16px;">
+    Phase 1-2: parse a ticket, check intake/duplicates, create &amp; map a
+    cluster (dry-run by default), and inspect a cluster's real NA2 configs.
+    Steps 4+ write logic isn't built yet.
+  </p>
+
+  <!-- --- NA2 token --- -->
+  <div class="card" style="margin-bottom:20px;">
+    <div class="card-title">NA2 Token</div>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <input class="form-input" type="password" id="nisc-token-input" placeholder="Paste today's NA2 token" style="flex:1;">
+      <button class="btn btn-primary btn-sm" onclick="niscSaveToken()">Save Token</button>
+      <button class="btn btn-outline btn-sm" onclick="niscCheckTokenStatus()">Check Status</button>
+    </div>
+    <div id="nisc-token-status" style="font-size:12px;color:var(--muted);margin-top:8px;"></div>
+  </div>
+
+  <!-- --- Ticket key (shared across sections below) --- -->
+  <div style="margin-bottom:16px;max-width:240px;">
+    <label class="form-label">Ticket key</label>
+    <input class="form-input" type="text" id="nisc-ticket-key" placeholder="NISCK-82">
+  </div>
+
+  <!-- --- Intake / parse --- -->
+  <div class="card" style="margin-bottom:20px;">
+    <div class="card-title">Step 1: Parse &amp; Check Intake</div>
+    <div style="margin-bottom:10px;">
+      <label class="form-label">Summary (optional)</label>
+      <input class="form-input" type="text" id="nisc-summary" style="width:100%;">
+    </div>
+    <div style="margin-bottom:10px;">
+      <label class="form-label">Description</label>
+      <textarea class="form-textarea" id="nisc-description" rows="8" style="width:100%;font-family:var(--mono);"></textarea>
+    </div>
+    <button class="btn btn-primary" onclick="niscParseTicket()">Parse &amp; check intake</button>
+    <pre id="nisc-parse-result" style="margin-top:14px;font-size:12px;white-space:pre-wrap;color:var(--text);"></pre>
+  </div>
+
+  <!-- --- Cluster create / map --- -->
+  <div class="card" style="margin-bottom:20px;">
+    <div class="card-title">Steps 2-3: Cluster Create &amp; Map</div>
+    <label style="font-size:12px;display:block;margin-bottom:10px;">
+      <input type="checkbox" id="nisc-cluster-dry-run" checked> Dry run (recommended - uncheck only when you mean it)
+    </label>
+    <div style="display:flex; gap:8px;">
+      <button class="btn btn-primary" onclick="niscCreateCluster()">Create Cluster</button>
+      <button class="btn btn-primary" onclick="niscMapCluster()">Map Cluster</button>
+    </div>
+    <pre id="nisc-cluster-result" style="margin-top:14px;font-size:12px;white-space:pre-wrap;color:var(--text);"></pre>
+  </div>
+
+  <!-- --- Cluster configs viewer (read-only) --- -->
+  <div class="card" style="margin-bottom:20px;">
+    <div class="card-title">Cluster Configs (read-only)</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;">
+      Fetches a cluster's real configs from NA2. Use the ticket key above
+      (after Create Cluster has set its cluster_id), or paste any raw
+      clusterId directly to inspect an already-onboarded member.
+    </p>
+    <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+      <input class="form-input" type="text" id="nisc-raw-cluster-id" placeholder="or paste a raw clusterId" style="flex:1;min-width:220px;">
+      <button class="btn btn-outline btn-sm" onclick="niscGetConfigsByClusterId()">Fetch by clusterId</button>
+      <button class="btn btn-outline btn-sm" onclick="niscGetConfigsByTicket()">Fetch by ticket's cluster</button>
+      <button class="btn btn-outline btn-sm" onclick="niscDiffConfigs()">Diff vs. target spec</button>
+    </div>
+    <pre id="nisc-configs-result" style="margin-top:4px;font-size:12px;white-space:pre-wrap;color:var(--text);"></pre>
+  </div>
+</div>
+
 </body>
 </html>

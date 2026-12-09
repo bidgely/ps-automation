@@ -1,0 +1,75 @@
+<!-- ============ NISC Onboarding nav tab ============ -->
+<!-- Already applied by apply_index_html_patch.py if you've run it - this
+     comment block is reference only, not re-inserted. -->
+
+<!-- ============ NISC Onboarding page panel ============ -->
+<div class="page" id="page-nisc">
+  <h2>NISC Onboarding</h2>
+  <p style="font-size:12px;color:var(--muted);margin-bottom:16px;">
+    Phase 1-2: parse a ticket, check intake/duplicates, create &amp; map a
+    cluster (dry-run by default), and inspect a cluster's real NA2 configs.
+    Steps 4+ write logic isn't built yet.
+  </p>
+
+  <!-- --- NA2 token --- -->
+  <div class="card" style="margin-bottom:20px;">
+    <div class="card-title">NA2 Token</div>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <input class="form-input" type="password" id="nisc-token-input" placeholder="Paste today's NA2 token" style="flex:1;">
+      <button class="btn btn-primary btn-sm" onclick="niscSaveToken()">Save Token</button>
+      <button class="btn btn-outline btn-sm" onclick="niscCheckTokenStatus()">Check Status</button>
+    </div>
+    <div id="nisc-token-status" style="font-size:12px;color:var(--muted);margin-top:8px;"></div>
+  </div>
+
+  <!-- --- Ticket key (shared across sections below) --- -->
+  <div style="margin-bottom:16px;max-width:240px;">
+    <label class="form-label">Ticket key</label>
+    <input class="form-input" type="text" id="nisc-ticket-key" placeholder="NISCK-82">
+  </div>
+
+  <!-- --- Intake / parse --- -->
+  <div class="card" style="margin-bottom:20px;">
+    <div class="card-title">Step 1: Parse &amp; Check Intake</div>
+    <div style="margin-bottom:10px;">
+      <label class="form-label">Summary (optional)</label>
+      <input class="form-input" type="text" id="nisc-summary" style="width:100%;">
+    </div>
+    <div style="margin-bottom:10px;">
+      <label class="form-label">Description</label>
+      <textarea class="form-textarea" id="nisc-description" rows="8" style="width:100%;font-family:var(--mono);"></textarea>
+    </div>
+    <button class="btn btn-primary" onclick="niscParseTicket()">Parse &amp; check intake</button>
+    <pre id="nisc-parse-result" style="margin-top:14px;font-size:12px;white-space:pre-wrap;color:var(--text);"></pre>
+  </div>
+
+  <!-- --- Cluster create / map --- -->
+  <div class="card" style="margin-bottom:20px;">
+    <div class="card-title">Steps 2-3: Cluster Create &amp; Map</div>
+    <label style="font-size:12px;display:block;margin-bottom:10px;">
+      <input type="checkbox" id="nisc-cluster-dry-run" checked> Dry run (recommended - uncheck only when you mean it)
+    </label>
+    <div style="display:flex; gap:8px;">
+      <button class="btn btn-primary" onclick="niscCreateCluster()">Create Cluster</button>
+      <button class="btn btn-primary" onclick="niscMapCluster()">Map Cluster</button>
+    </div>
+    <pre id="nisc-cluster-result" style="margin-top:14px;font-size:12px;white-space:pre-wrap;color:var(--text);"></pre>
+  </div>
+
+  <!-- --- Cluster configs viewer (read-only) --- -->
+  <div class="card" style="margin-bottom:20px;">
+    <div class="card-title">Cluster Configs (read-only)</div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px;">
+      Fetches a cluster's real configs from NA2. Use the ticket key above
+      (after Create Cluster has set its cluster_id), or paste any raw
+      clusterId directly to inspect an already-onboarded member.
+    </p>
+    <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+      <input class="form-input" type="text" id="nisc-raw-cluster-id" placeholder="or paste a raw clusterId" style="flex:1;min-width:220px;">
+      <button class="btn btn-outline btn-sm" onclick="niscGetConfigsByClusterId()">Fetch by clusterId</button>
+      <button class="btn btn-outline btn-sm" onclick="niscGetConfigsByTicket()">Fetch by ticket's cluster</button>
+      <button class="btn btn-outline btn-sm" onclick="niscDiffConfigs()">Diff vs. target spec</button>
+    </div>
+    <pre id="nisc-configs-result" style="margin-top:4px;font-size:12px;white-space:pre-wrap;color:var(--text);"></pre>
+  </div>
+</div>

@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>NISC Onboarding · Ops Hub</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--navy-900:#0c1928;--navy-800:#152d49;--blue-600:#226796;--blue-500:#449bd5;--blue-100:#CFE4F5;--blue-50:#EDF5FC;--blue-25:#f7fbfd;--line:#DCE6F0;--body:#3B4A5C;--muted:#55677C;--green:#1F7A5C;--amber:#b45309;--amber-bg:#FFF1DE;--amber-line:#F6D3A2;--red:#b91c1c;--red-bg:#FBE9E9}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--body);font-family:'Montserrat','Helvetica Neue',Arial,sans-serif;font-size:14px}
+a{color:var(--blue-600)}a:hover{color:var(--navy-800)}
+button{font-family:inherit}
+:focus-visible{outline:3px solid var(--blue-500);outline-offset:2px}
+.mono{font-family:'IBM Plex Mono',ui-monospace,Menlo,monospace}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:16px 32px;border-bottom:1px solid var(--line)}
+.brand{flex-grow:1;display:flex;flex-direction:column;gap:2px}
+.brand small{font-size:12px;font-weight:700;color:var(--green)}
+.brand b{font-size:22px;color:var(--navy-900)}
+.chip{font-size:13px;font-weight:600;border-radius:999px;padding:6px 14px;border:1px solid var(--blue-100);background:var(--blue-50);color:var(--navy-800)}
+.chip.warn{background:var(--amber-bg);border-color:var(--amber-line);color:var(--amber)}
+main{max-width:1360px;margin:0 auto;padding:28px 32px 48px;display:flex;flex-direction:column;gap:22px}
+h1{margin:0;font-size:28px;line-height:1.15;color:var(--navy-800)}
+h2{margin:0;font-size:22px;line-height:1.2;color:var(--navy-800)}
+.sub{margin:0;color:var(--muted);font-size:15px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.grow{flex-grow:1}
+.btn{border-radius:999px;font-weight:600;cursor:pointer;border:1px solid transparent;padding:9px 18px;font-size:14px;min-height:40px}
+.btn.sm{padding:6px 14px;font-size:13px;min-height:34px}
+.btn.primary{background:var(--blue-600);color:#fff}.btn.primary:hover{background:var(--navy-800)}
+.btn.secondary{background:#fff;color:var(--navy-800);border-color:var(--blue-500)}.btn.secondary:hover{background:var(--blue-50)}
+.btn.ghost{background:transparent;color:var(--blue-600)}.btn.ghost:hover{background:var(--blue-50)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.badge{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;border:1px solid}
+.badge::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.badge.good{color:var(--green);background:#E6F3EE;border-color:#B9DCCD}
+.badge.warn{color:var(--amber);background:var(--amber-bg);border-color:var(--amber-line)}
+.badge.bad{color:var(--red);background:var(--red-bg);border-color:#F2BDBD}
+.badge.neutral{color:var(--navy-800);background:var(--blue-50);border-color:var(--blue-100)}
+.panel{border:1px solid var(--blue-100);border-radius:20px;background:var(--blue-25);padding:16px 20px;display:flex;flex-direction:column;gap:10px}
+.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:20px}
+table{width:100%;border-collapse:collapse;min-width:720px}
+th{background:var(--blue-25);text-align:left;padding:14px 16px;font-size:12px;font-weight:700;color:var(--navy-800)}
+td{padding:14px 16px;border-top:1px solid var(--line)}
+.cfg{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;padding:16px 20px;background:var(--blue-25);border:1px solid var(--line);border-radius:14px}
+.kv span{display:block;font-size:12px;font-weight:700;color:var(--navy-800);margin-bottom:4px}
+.kv div{word-break:break-all}
+.cols{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
+nav.steps{flex:1 1 300px;max-width:400px;display:flex;flex-direction:column;gap:6px;padding:12px;border:1px solid var(--line);border-radius:20px}
+.step{display:flex;align-items:center;gap:12px;width:100%;padding:10px 12px;border-radius:14px;cursor:pointer;text-align:left;min-height:52px;background:#fff;border:1px solid transparent}
+.step.on{background:var(--blue-50);border-color:var(--blue-500)}
+.num{flex:none;width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;background:#E3F0FA;color:var(--navy-800)}
+.num.done{background:var(--green);color:#fff}.num.hold{background:var(--red);color:#fff}
+.st{flex-grow:1;display:flex;flex-direction:column;gap:2px}
+.st b{font-size:14px;color:var(--navy-900)}.st small{font-size:12px;color:var(--muted)}
+.detail{flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:16px}
+.card{padding:24px;border:1px solid var(--blue-100);border-radius:20px;display:flex;flex-direction:column;gap:14px}
+.eyebrow{font-size:12px;font-weight:700;color:var(--green)}
+.box{padding:16px;background:var(--blue-25);border-radius:14px;display:flex;flex-direction:column;gap:8px}
+.box h3{margin:0;font-size:12px;font-weight:700;color:var(--navy-800)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;line-height:1.4}
+.hold{padding:16px;background:var(--red-bg);border:1px solid var(--red);border-radius:14px;display:flex;flex-direction:column;gap:12px;color:var(--navy-900)}
+.notbuilt{padding:16px;background:var(--blue-25);border:1px dashed var(--blue-100);border-radius:14px;color:var(--muted)}
+.log{padding:16px;background:var(--navy-900);border-radius:14px;min-height:120px;display:flex;flex-direction:column;gap:6px}
+.log h3{margin:0;font-size:12px;font-weight:700;color:#7abfe8}
+.log pre{font-size:12px;line-height:1.5;color:#e2e3e4;white-space:pre-wrap;margin:0;font-family:'IBM Plex Mono',monospace}
+.note{font-size:13px;color:var(--muted);margin:0}
+textarea.ta, input.ti{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font-family:inherit;font-size:14px;color:var(--navy-900)}
+textarea.ta{font-family:'IBM Plex Mono',monospace;font-size:13px}
+label.fl{display:block;font-size:12px;font-weight:700;color:var(--navy-800);margin-bottom:4px}
+@media (max-width:640px){header,main{padding-left:16px;padding-right:16px}}
+</style>
+</head>
+<body>
+<div id="app">Loading…</div>
+<script>
+// ============================================================
+// Real NISC Onboarding app - no simulated state machine. Every
+// number/status here comes from a real fetch() to /api/nisc/*.
+// Steps 1-4 have real actions; steps 5-16 show their real
+// description but are honestly marked "not built yet" - there is
+// no orchestrator, run store, or step engine behind them yet.
+// ============================================================
+
+const STEP_CATALOG = [
+  { num: 1, title: 'Intake checks', agent: 'Intake', built: true,
+    desc: 'Reads the NISCK ticket description and comments into the member config every later step uses. Blocks on missing fields, holds on a duplicate.' },
+  { num: 2, title: 'Create cluster', agent: 'Cluster', built: true,
+    desc: 'Creates the member cluster on the NISC prod experiment, or reuses it if the name already exists (checked by a real GET).' },
+  { num: 3, title: 'Map cluster to utility', agent: 'Cluster', built: true,
+    desc: 'Maps the member utility ID to the cluster on pilot 10068. No real duplicate-check endpoint is confirmed yet - this always attempts the real POST when run live.' },
+  { num: 4, title: 'Cluster configs', agent: 'Cluster', built: 'diff-only',
+    desc: 'Target: 18 cluster-level configs (delivery modes per event, first_touch_point, parser_time_zone). The read-only diff is built and confirmed against real data; the write (POST) is NOT built - no confirmed endpoint for it yet.' },
+  { num: 5, title: 'Historical ingestion', agent: 'Ingestion', built: false,
+    desc: 'Copies historical files to adhoc2 in strict phases (BC_SCHEDULE -> UE -> user-count gate -> RAW -> BILLING), each waiting until archived.' },
+  { num: 6, title: 'Catch-up ingestion', agent: 'Ingestion', built: false,
+    desc: 'Watches for NISC catch-up files one level above the historical folder, then ingests them in the same sequence as step 5.' },
+  { num: 7, title: 'Agg / Disagg', agent: 'Processing', built: false,
+    desc: 'One run after historical + catch-up: aggregation for every cluster UUID, then disaggregation once the agg queue drains.' },
+  { num: 8, title: 'AIG tickets', agent: 'Processing', built: false,
+    desc: 'Raises three AIGOR tickets from the NISCK fields, linked as blocking. Non-blocking - the run moves on right away.' },
+  { num: 9, title: 'Incremental', agent: 'Sentinel', built: false,
+    desc: 'Watches Incoming/ for the first incremental file; prod ingests it automatically. Unlocks SHC clustering.' },
+  { num: 10, title: 'SHC clustering', agent: 'SHC', built: false,
+    desc: 'Runs four scripts in order (lat/long, third-party match, home profile, SHC clustering itself). Execution host still undecided.' },
+  { num: 11, title: 'AIG tickets (merged)', agent: '—', built: 'skipped',
+    desc: 'Merged into step 8. Always skipped.' },
+  { num: 12, title: 'Optional flags', agent: 'Intake', built: false,
+    desc: 'Demand / AWB / Solar - detected from ticket comments. Auto-skipped if none are set. Specs not built yet.' },
+  { num: 13, title: 'PS alerts', agent: '—', built: 'skipped',
+    desc: 'Deferred, out of scope for v1. Always skipped.' },
+  { num: 14, title: 'Go-live', agent: 'Go-live', built: false,
+    desc: 'Posts sample users and asks NISC to verify; a clear confirmation posts go-live, anything else holds.' },
+  { num: 15, title: 'Pref file', agent: 'Go-live', built: false,
+    desc: 'Watches for the pref file; verifies delivery modes, notifications gap, and first touch point after it lands.' },
+  { num: 16, title: 'Monitoring', agent: 'Go-live', built: false,
+    desc: 'Posts daily email-generation counts for 14 days from go-live, then asks to close the ticket.' },
+];
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const badge = (tone, text) => `<span class="badge ${tone}">${esc(text)}</span>`;
+const btn = (cls, onclick, text, dis) => `<button class="btn ${cls}" onclick="${onclick}"${dis ? ' disabled' : ''}>${esc(text)}</button>`;
+
+let STATE = { screen: 'home', tickets: [], current: null, selectedStep: 0, lastResult: null, tokenStatus: null, killSwitch: null, run: null, runBusy: false, boardTickets: [], boardError: null };
+
+const RUN_STEP_META = {
+  step_1_intake: { num: 1, label: 'Intake & duplicate check' },
+  step_2_create_cluster: { num: 2, label: 'Create cluster' },
+  step_3_map_cluster: { num: 3, label: 'Map cluster to utility' },
+  step_4_config_diff: { num: 4, label: 'Cluster config diff' },
+};
+const RUN_STEP_ORDER = ['step_1_intake', 'step_2_create_cluster', 'step_3_map_cluster', 'step_4_config_diff'];
+
+function runStepBadge(status) {
+  if (status === 'succeeded') return badge('good', 'Succeeded');
+  if (status === 'held_for_approval') return badge('warn', 'Held - needs approval');
+  if (status === 'failed') return badge('bad', 'Failed (will retry)');
+  if (status === 'failed_max_retries') return badge('bad', 'Failed - max retries');
+  if (status === 'blocked') return badge('warn', 'Blocked');
+  if (status === 'skipped') return badge('neutral', 'Skipped');
+  return badge('neutral', 'Not started');
+}
+
+async function api(path, options) {
+  const resp = await fetch(path, options);
+  let data = {};
+  try { data = await resp.json(); } catch (e) { data = { status: 'error', message: 'Non-JSON response (' + resp.status + ')' }; }
+  return { ok: resp.ok, status: resp.status, data };
+}
+
+async function loadHome() {
+  STATE.screen = 'home';
+  render();
+  const { data } = await api('/api/nisc/tickets');
+  STATE.tickets = data.tickets || [];
+  const tokenResp = await api('/api/nisc/token/status');
+  STATE.tokenStatus = tokenResp.data;
+  const killResp = await api('/api/nisc/kill-switch');
+  STATE.killSwitch = killResp.data.kill_switch || null;
+  await loadBoard();
+  render();
+}
+
+async function loadBoard() {
+  const { ok, data } = await api('/api/nisc/jira/active-tickets');
+  if (ok) {
+    STATE.boardTickets = data.tickets || [];
+    STATE.boardError = null;
+  } else {
+    STATE.boardTickets = [];
+    STATE.boardError = data.message || 'Could not load the real NISCK board.';
+  }
+  render();
+}
+
+async function parseFromJiraAction(key) {
+  const msgEl = document.getElementById('board-msg-' + key);
+  if (msgEl) msgEl.textContent = 'Parsing from Jira…';
+  const { ok, data } = await api(`/api/nisc/jira/tickets/${encodeURIComponent(key)}/parse-from-jira`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}',
+  });
+  if (!ok) { if (msgEl) msgEl.textContent = 'Error: ' + (data.message || 'unknown'); return; }
+  await loadHome();
+  openTicket(key);
+}
+
+async function toggleKillSwitch() {
+  const active = !(STATE.killSwitch && STATE.killSwitch.active);
+  let reason = null, setBy = 'engineer';
+  if (active) {
+    reason = prompt('Why are you freezing all runs? (shown to anyone who looks)') || '';
+  }
+  setBy = prompt('Your name (for the audit trail):', setBy) || setBy;
+  const { data } = await api('/api/nisc/kill-switch', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ active, set_by: setBy, reason }),
+  });
+  STATE.killSwitch = data.kill_switch || null;
+  render();
+}
+
+function stepStatusFor(ticket, stepNum) {
+  if (!ticket) return { tone: 'neutral', label: 'Pending' };
+  if (stepNum === 11 || stepNum === 13) return { tone: 'neutral', label: 'Skipped' };
+  if (stepNum === 1) {
+    if (ticket.intake_passed === true) return { tone: 'good', label: 'Done' };
+    if (ticket.intake_passed === false) return { tone: 'bad', label: 'Blocked' };
+    return { tone: 'neutral', label: 'Not parsed yet' };
+  }
+  if (stepNum === 2) {
+    if (ticket.cluster_id) return { tone: 'good', label: 'Done (cluster_id set)' };
+    return { tone: 'neutral', label: 'Pending' };
+  }
+  if (stepNum >= 3 && stepNum <= 4) return { tone: 'neutral', label: 'Pending' };
+  return { tone: 'neutral', label: 'Not built' };
+}
+
+function currentStepText(t) {
+  if (t.intake_passed === false) {
+    return 'Blocked: ' + ((t.missing_fields || []).join(', ') || 'intake failed');
+  }
+  if (t.intake_passed !== true) return 'Not parsed yet';
+  if (!t.cluster_id) return 'Step 1 done · Step 2 (Create Cluster) pending';
+  return 'Step 2 done (cluster_id set) · Step 3 (Map Cluster) pending';
+}
+
+function home() {
+  const tickets = STATE.tickets;
+  const blockedCount = tickets.filter(t => t.intake_passed === false).length;
+  const intakePassedCount = tickets.filter(t => t.intake_passed === true).length;
+
+  // Primary table: the real, live NISCK board (every active ticket, not
+  // just ones someone has gotten around to parsing). Falls back to the
+  // locally-parsed list only if the board itself couldn't be fetched
+  // (e.g. no Jira credentials saved yet), so the page never goes blank.
+  const boardRows = STATE.boardTickets.map(bt => {
+    const local = bt.local_ticket;
+    const member = local?.config?.member_name || bt.summary || '—';
+    const step = local ? currentStepText(local) : (bt.parsed_locally ? '—' : 'Not parsed yet');
+    const liveDate = local?.config?.live_date || '—';
+    const action = bt.parsed_locally
+      ? btn('secondary sm', `openTicket('${esc(bt.key)}')`, 'Open run')
+      : btn('primary sm', `parseFromJiraAction('${esc(bt.key)}')`, 'Parse from Jira');
+    const phaseBadge = badge(
+      bt.status_category === 'Done' ? 'good' : (bt.looks_like_onboarding ? 'warn' : 'neutral'),
+      esc(bt.phase || '—'),
+    );
+    return `<tr>
+      <td><a href="#" onclick="openTicket('${esc(bt.key)}');return false;">${esc(bt.key)}</a>${bt.looks_like_onboarding ? '' : ' <span class="note">(not a new-member ticket)</span>'}</td>
+      <td style="font-weight:600;color:var(--navy-900)">${esc(member)}</td>
+      <td>${phaseBadge} ${esc(step)}</td>
+      <td><span class="note" title="No SLA tracking built yet - no orchestrator to measure against">Not tracked</span></td>
+      <td>${esc(liveDate)}</td>
+      <td>${action}<div id="board-msg-${esc(bt.key)}" class="note"></div></td>
+    </tr>`;
+  }).join('');
+
+  const localOnlyRows = tickets.map(t => {
+    return `<tr>
+      <td><a href="#" onclick="openTicket('${esc(t.key)}');return false;">${esc(t.key)}</a></td>
+      <td style="font-weight:600;color:var(--navy-900)">${esc(t.config?.member_name || '—')}</td>
+      <td>${esc(currentStepText(t))}</td>
+      <td><span class="note" title="No SLA tracking built yet - no orchestrator to measure against">Not tracked</span></td>
+      <td>${esc(t.config?.live_date || '—')}</td>
+      <td>${btn('secondary sm', `openTicket('${esc(t.key)}')`, 'Open run')}</td>
+    </tr>`;
+  }).join('');
+
+  const usingBoard = !STATE.boardError;
+  const rows = usingBoard ? boardRows : localOnlyRows;
+
+  const tokenBadge = STATE.tokenStatus
+    ? (STATE.tokenStatus.has_token ? badge('good', 'NA2 token saved') : badge('warn', 'No NA2 token saved'))
+    : '';
+  const killActive = !!(STATE.killSwitch && STATE.killSwitch.active);
+
+  return `<main>
+    <div class="row"><div class="grow"><h1>Onboardings</h1>
+      <p class="sub">${usingBoard
+        ? 'Pulled live from the NISCK Jira board - every active ticket shows up here, parsed or not. Nothing advances on its own yet; use Advance on a ticket\'s run.'
+        : 'Showing manually-parsed tickets only - the live NISCK board couldn\'t be loaded (see note below).'}</p></div>
+      ${killActive ? badge('bad', 'Kill switch ACTIVE' + (STATE.killSwitch.set_by ? ' - ' + esc(STATE.killSwitch.set_by) : '')) : ''}
+      ${btn(killActive ? 'primary sm' : 'secondary sm', 'toggleKillSwitch()', killActive ? 'Resume (lift kill switch)' : 'Freeze all runs (kill switch)')}
+    </div>
+    ${killActive ? `<div class="hold"><strong>All automated runs are frozen.</strong> The orchestrator's Advance button will refuse to run any step for any ticket until this is lifted.${STATE.killSwitch.reason ? ' Reason: ' + esc(STATE.killSwitch.reason) : ''}</div>` : ''}
+    ${STATE.boardError ? `<div class="hold">Could not load the real NISCK board: ${esc(STATE.boardError)}${(STATE.tokenStatus && !STATE.tokenStatus.has_token) ? '' : ' - check the NA2/Jira credentials below.'}</div>` : ''}
+
+    <div class="stats" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;">
+      <div class="stat" style="padding:16px 20px;border:1px solid var(--line);border-radius:14px;">
+        <span style="display:block;font-size:12px;font-weight:700;color:var(--navy-800);">Intake passed</span>
+        <b style="display:block;font-size:28px;color:var(--navy-900);margin-top:4px;">${intakePassedCount}</b>
+      </div>
+      <div class="stat" style="padding:16px 20px;border:1px solid var(--line);border-radius:14px;">
+        <span style="display:block;font-size:12px;font-weight:700;color:var(--navy-800);">Blocked at intake</span>
+        <b style="display:block;font-size:28px;color:var(--navy-900);margin-top:4px;">${blockedCount}</b>
+      </div>
+      <div class="stat" style="padding:16px 20px;border:1px solid var(--line);border-radius:14px;" title="No hold system built yet - there's no orchestrator to put a run on hold">
+        <span style="display:block;font-size:12px;font-weight:700;color:var(--navy-800);">Needs engineer (hold)</span>
+        <b style="display:block;font-size:20px;color:var(--muted);margin-top:4px;">Not built</b>
+      </div>
+      <div class="stat" style="padding:16px 20px;border:1px solid var(--line);border-radius:14px;" title="No SLA tracking built yet">
+        <span style="display:block;font-size:12px;font-weight:700;color:var(--navy-800);">SLA breached</span>
+        <b style="display:block;font-size:20px;color:var(--muted);margin-top:4px;">Not built</b>
+      </div>
+    </div>
+
+    <section class="panel">
+      <div class="row"><b class="grow" style="font-size:16px;color:var(--navy-800)">Orchestrator</b></div>
+      <div class="note">A run state machine now drives steps 1-4 (Intake, Create Cluster, Map Cluster, Config Diff) - open a ticket's run to advance it. Writes always run dry-run first and hold for a named approval before touching NA2 for real. Steps 5-16 still have no agent or run logic behind them.</div>
+    </section>
+
+    <section class="panel">
+      <div class="row"><b class="grow" style="font-size:15px;color:var(--navy-800)">NA2 Token</b> ${tokenBadge}</div>
+      <div class="row">
+        <input class="ti" type="password" id="home-token" placeholder="Paste today's NA2 token" style="flex:1;min-width:240px;">
+        ${btn('primary sm', 'saveTokenFromHome()', 'Save Token')}
+        ${btn('ghost sm', 'loadHome()', 'Refresh status')}
+      </div>
+      <div id="home-token-msg" class="note"></div>
+    </section>
+
+    <section class="panel">
+      <div class="row"><b class="grow" style="font-size:15px;color:var(--navy-800)">Parse a new ticket</b></div>
+      <div style="margin-bottom:8px;"><label class="fl">Ticket key</label><input class="ti" id="new-ticket-key" placeholder="NISCK-82" style="max-width:220px;"></div>
+      <div style="margin-bottom:8px;"><label class="fl">Description</label><textarea class="ta" id="new-ticket-desc" rows="6"></textarea></div>
+      ${btn('primary sm', 'parseNewTicket()', 'Parse & check intake')}
+      <div id="new-ticket-msg" class="note"></div>
+    </section>
+
+    <div class="tablewrap"><table><thead><tr><th>Ticket</th><th>Member</th><th>Current step</th><th>SLA</th><th>CX live</th><th>Action</th></tr></thead><tbody>
+      ${rows || `<tr><td colspan="6" class="note" style="padding:16px;">${usingBoard ? 'No active tickets on the NISCK board right now.' : 'No tickets parsed yet - use the box above.'}</td></tr>`}
+    </tbody></table></div>
+    <p class="note">Steps 1-4 are real and wired to NA2 (dry-run safe by default). Steps 5-16 aren't built yet.</p>
+  </main>`;
+}
+
+async function saveTokenFromHome() {
+  const token = document.getElementById('home-token').value.trim();
+  const msgEl = document.getElementById('home-token-msg');
+  if (!token) { msgEl.textContent = 'Enter a token first.'; return; }
+  msgEl.textContent = 'Saving...';
+  const { ok, data } = await api('/api/nisc/token', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({token}) });
+  msgEl.textContent = ok ? 'Saved.' : ('Error: ' + (data.message || 'unknown'));
+  document.getElementById('home-token').value = '';
+  const tokenResp = await api('/api/nisc/token/status');
+  STATE.tokenStatus = tokenResp.data;
+}
+
+async function parseNewTicket() {
+  const key = document.getElementById('new-ticket-key').value.trim();
+  const description = document.getElementById('new-ticket-desc').value;
+  const msgEl = document.getElementById('new-ticket-msg');
+  if (!key) { msgEl.textContent = 'Enter a ticket key first.'; return; }
+  msgEl.textContent = 'Parsing...';
+  const { ok, data } = await api(`/api/nisc/tickets/${encodeURIComponent(key)}/parse`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({description}),
+  });
+  if (ok) { msgEl.textContent = 'Parsed.'; await loadHome(); openTicket(key); }
+  else { msgEl.textContent = 'Error: ' + (data.message || 'unknown'); }
+}
+
+async function openTicket(key) {
+  const { ok, data } = await api(`/api/nisc/tickets/${encodeURIComponent(key)}`);
+  if (!ok) { alert('Could not load ' + key + ': ' + (data.message || 'unknown')); return; }
+  STATE.current = data.ticket;
+  STATE.screen = 'run';
+  STATE.selectedStep = 1;
+  STATE.lastResult = null;
+  render();
+  await refreshRun();
+}
+
+async function refreshRun() {
+  if (!STATE.current) return;
+  const { data } = await api(`/api/nisc/tickets/${encodeURIComponent(STATE.current.key)}/run`);
+  STATE.run = data.run || null;
+  render();
+}
+
+async function advanceRun(approvedBy) {
+  if (!STATE.current || STATE.runBusy) return;
+  STATE.runBusy = true;
+  render();
+  const body = approvedBy ? { approved_by: approvedBy } : {};
+  const { data } = await api(`/api/nisc/tickets/${encodeURIComponent(STATE.current.key)}/run/advance`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body),
+  });
+  STATE.run = data.run || STATE.run;
+  STATE.runBusy = false;
+  // step 2's real run writes cluster_id onto the ticket - pick that up.
+  const t = await api(`/api/nisc/tickets/${encodeURIComponent(STATE.current.key)}`);
+  if (t.ok) STATE.current = t.data.ticket;
+  render();
+}
+
+function approveHeldStep() {
+  const name = prompt('Approving this step to run for REAL against NA2 (not a dry run). Your name, for the audit trail:');
+  if (!name) return;
+  advanceRun(name);
+}
+
+async function resetRunStep(stepId) {
+  if (!STATE.current) return;
+  if (!confirm('Reset ' + stepId + ' back to not-started? This clears its attempt count.')) return;
+  const { data } = await api(
+    `/api/nisc/tickets/${encodeURIComponent(STATE.current.key)}/run/steps/${encodeURIComponent(stepId)}/reset`,
+    { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' },
+  );
+  STATE.run = data.run || STATE.run;
+  render();
+}
+
+function runPanel() {
+  const r = STATE.run;
+  if (!r) return '<div class="note">Loading run state…</div>';
+
+  const rows = RUN_STEP_ORDER.map(sid => {
+    const meta = RUN_STEP_META[sid];
+    const s = r.steps[sid] || {};
+    return `<div class="box" style="flex-direction:row;align-items:center;gap:12px;">
+      <span class="num${s.status === 'succeeded' ? ' done' : (s.status === 'failed_max_retries' || s.status === 'failed' ? ' hold' : '')}" style="flex:none;">${meta.num}</span>
+      <div style="flex-grow:1;min-width:0;">
+        <b style="font-size:13px;color:var(--navy-900);">${esc(meta.label)}</b>
+        ${s.message ? `<div class="note" style="margin-top:2px;">${esc(s.message)}</div>` : ''}
+      </div>
+      ${runStepBadge(s.status)}
+      ${s.status === 'failed_max_retries' ? btn('ghost sm', `resetRunStep('${sid}')`, 'Reset') : ''}
+    </div>`;
+  }).join('');
+
+  const heldStep = RUN_STEP_ORDER.map(sid => r.steps[sid]).find(s => s && s.status === 'held_for_approval');
+
+  let actionRow = '';
+  if (r.blocked_reason && STATE.killSwitch && STATE.killSwitch.active) {
+    actionRow = `<div class="hold">${esc(r.blocked_reason)}</div>`;
+  } else if (r.status === 'completed') {
+    actionRow = `<div class="note">All four automated steps are done for this ticket.</div>`;
+  } else if (r.status === 'failed_max_retries') {
+    actionRow = `<div class="hold">A step hit its retry limit - use Reset above once the underlying issue is fixed.</div>`;
+  } else if (heldStep) {
+    actionRow = `<div class="box">
+      <h3>Dry-run result</h3>
+      <pre class="mono" style="font-size:12px;white-space:pre-wrap;margin:0;">${esc(JSON.stringify(heldStep.detail, null, 2))}</pre>
+      <div class="row">${btn('primary sm', 'approveHeldStep()', 'Approve & run for real', STATE.runBusy)}</div>
+    </div>`;
+  } else {
+    actionRow = `<div class="row">${btn('primary sm', 'advanceRun()', STATE.runBusy ? 'Running…' : 'Advance', STATE.runBusy)}
+      ${btn('ghost sm', 'refreshRun()', 'Refresh')}</div>`;
+  }
+
+  return `<div class="card">
+    <div class="row"><span class="eyebrow">Automated run · steps 1-4</span>${badge(
+      r.status === 'completed' ? 'good' : (r.status === 'held' || r.status === 'blocked' || r.status === 'failed_max_retries' ? 'warn' : 'neutral'),
+      r.status.replace(/_/g, ' '),
+    )}</div>
+    <div style="display:flex;flex-direction:column;gap:8px;">${rows}</div>
+    ${actionRow}
+  </div>`;
+}
+
+function selectStep(n) { STATE.selectedStep = n; STATE.lastResult = null; render(); }
+
+function run() {
+  const t = STATE.current;
+  const sel = STEP_CATALOG.find(s => s.num === STATE.selectedStep);
+  const cfg = t.config || {};
+
+  const stepsNav = STEP_CATALOG.map(s => {
+    const st = stepStatusFor(t, s.num);
+    const numCls = st.label === 'Done' || st.label.startsWith('Done') ? 'done' : (st.tone === 'bad' ? 'hold' : '');
+    return `<button class="step${s.num === STATE.selectedStep ? ' on' : ''}" onclick="selectStep(${s.num})">
+      <span class="num ${numCls}">${s.num}</span>
+      <span class="st"><b>${esc(s.title)}</b><small>${esc(s.agent)} agent</small></span>
+      ${badge(st.tone, st.label)}
+    </button>`;
+  }).join('');
+
+  let detailBody = '';
+  if (sel.num === 1) {
+    detailBody = `
+      <div class="two">
+        <div class="box"><h3>Parsed config</h3>
+          <div><div class="note">Member</div><div>${esc(cfg.member_name)}</div></div>
+          <div><div class="note">Utility ID</div><div class="mono" style="font-size:12px">${esc(cfg.utility_id)}</div></div>
+          <div><div class="note">Timezone</div><div>${esc(cfg.timezone)}</div></div>
+          <div><div class="note">Live date</div><div>${esc(cfg.live_date)}</div></div>
+        </div>
+        <div class="box"><h3>Intake result</h3>
+          <div>${badge(t.intake_passed ? 'good' : 'bad', t.intake_passed ? 'Passed' : 'Blocked')}</div>
+          ${(t.missing_fields || []).length ? `<div class="note">Missing: ${esc(t.missing_fields.join(', '))}</div>` : ''}
+          <div class="note">Duplicate check: ${t.duplicate_passed === null ? 'not run (intake not passed)' : (t.duplicate_passed ? 'passed' : esc(t.duplicate_reason || 'failed'))}</div>
+        </div>
+      </div>`;
+  } else if (sel.num === 2) {
+    detailBody = `
+      <div class="box"><h3>Create cluster</h3>
+        <label style="font-size:13px;"><input type="checkbox" id="rs-dry-run" checked> Dry run (recommended)</label>
+        <div class="row">${btn('primary sm', 'doCreateCluster()', 'Create Cluster')}</div>
+      </div>
+      ${STATE.lastResult ? `<div class="log"><h3>Result</h3><pre>${esc(JSON.stringify(STATE.lastResult, null, 2))}</pre></div>` : ''}`;
+  } else if (sel.num === 3) {
+    const disabled = !t.cluster_id;
+    detailBody = `
+      <div class="box"><h3>Map cluster to utility</h3>
+        ${disabled ? '<div class="note">Run Create Cluster first - no cluster_id on this ticket yet.</div>' : ''}
+        <label style="font-size:13px;"><input type="checkbox" id="rs-dry-run" checked ${disabled ? 'disabled' : ''}> Dry run (recommended)</label>
+        <div class="row">${btn('primary sm', 'doMapCluster()', 'Map Cluster', disabled)}</div>
+      </div>
+      ${STATE.lastResult ? `<div class="log"><h3>Result</h3><pre>${esc(JSON.stringify(STATE.lastResult, null, 2))}</pre></div>` : ''}`;
+  } else if (sel.num === 4) {
+    const disabled = !t.cluster_id;
+    detailBody = `
+      <div class="box"><h3>Cluster configs - read-only diff</h3>
+        ${disabled ? '<div class="note">Run Create Cluster first - no cluster_id on this ticket yet.</div>' : ''}
+        <div class="row">${btn('secondary sm', 'doDiffConfigs()', 'Diff vs. target spec', disabled)}</div>
+        <div class="note">There is no write (POST) for this step yet - no confirmed endpoint. This only reports what would need to change.</div>
+      </div>
+      ${STATE.lastResult ? `<div class="log"><h3>Result</h3><pre>${esc(JSON.stringify(STATE.lastResult, null, 2))}</pre></div>` : ''}`;
+  } else if (sel.built === 'skipped') {
+    detailBody = `<div class="notbuilt"><strong>Skipped.</strong> ${esc(sel.desc)}</div>`;
+  } else {
+    detailBody = `<div class="notbuilt"><strong>Not built yet.</strong> No orchestrator, run store, or step engine exists for this step. This is only the real target description from the PRD, shown here for reference - clicking around this step does nothing live.</div>`;
+  }
+
+  return `<main>
+    <div class="row">${btn('ghost sm', 'loadHome()', '← All onboardings')}
+      <div class="grow"><h1>${esc(cfg.member_name || t.key)} <span style="color:var(--blue-600)">· ${esc(t.key)}</span></h1></div>
+    </div>
+    <section class="cfg">
+      <div class="kv"><span>Utility ID</span><div class="mono" style="font-size:12px">${esc(cfg.utility_id)}</div></div>
+      <div class="kv"><span>Cluster ID</span><div class="mono" style="font-size:12px">${t.cluster_id ? esc(t.cluster_id) : 'not created yet'}</div></div>
+      <div class="kv"><span>Timezone</span><div>${esc(cfg.timezone)}</div></div>
+      <div class="kv"><span>Live date</span><div>${esc(cfg.live_date)}</div></div>
+    </section>
+    ${runPanel()}
+    <div class="cols">
+      <nav class="steps">${stepsNav}</nav>
+      <section class="detail"><div class="card">
+        <div class="row"><span class="eyebrow">Step ${sel.num} · ${esc(sel.agent)} agent</span></div>
+        <h2>${esc(sel.title)}</h2>
+        <p style="margin:0;font-size:15px;line-height:1.5">${esc(sel.desc)}</p>
+        ${detailBody}
+      </div></section>
+    </div>
+  </main>`;
+}
+
+async function doCreateCluster() {
+  const dryRun = document.getElementById('rs-dry-run').checked;
+  STATE.lastResult = { status: 'running...' };
+  render();
+  const { data } = await api(`/api/nisc/tickets/${encodeURIComponent(STATE.current.key)}/create-cluster`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({dry_run: dryRun}),
+  });
+  STATE.lastResult = data;
+  if (!dryRun) { const t = await api(`/api/nisc/tickets/${encodeURIComponent(STATE.current.key)}`); if (t.ok) STATE.current = t.data.ticket; }
+  render();
+}
+
+async function doMapCluster() {
+  const dryRun = document.getElementById('rs-dry-run').checked;
+  STATE.lastResult = { status: 'running...' };
+  render();
+  const { data } = await api(`/api/nisc/tickets/${encodeURIComponent(STATE.current.key)}/map-cluster`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({dry_run: dryRun}),
+  });
+  STATE.lastResult = data;
+  render();
+}
+
+async function doDiffConfigs() {
+  STATE.lastResult = { status: 'running...' };
+  render();
+  const { data } = await api(`/api/nisc/tickets/${encodeURIComponent(STATE.current.key)}/cluster-configs/diff`);
+  STATE.lastResult = data;
+  render();
+}
+
+function header() {
+  return `<header><div class="brand"><small>Ops Hub</small><b>NISC Onboarding</b></div>
+    <span class="chip">Prod NA2 · pilot 10068 · manual</span>
+    <span class="chip warn">Steps 1-4 live · 5-16 not built</span></header>`;
+}
+
+function render() {
+  document.getElementById('app').innerHTML = header() + (STATE.screen === 'home' ? home() : run());
+}
+
+loadHome();
+</script>
+</body>
+</html>

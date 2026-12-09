@@ -1542,6 +1542,15 @@ def her_audit_log():
     return jsonify({'status': 'ok', 'entries': entries})
 
 
+# NISC onboarding is opt-in (OPSHUB_ENABLE_NISC=1) and isolated: if it is off
+# or fails to load, the rest of OpsHub is unaffected.
+if os.environ.get('OPSHUB_ENABLE_NISC') == '1':
+    try:
+        from nisc_onboarding.routes import register_nisc_routes
+        register_nisc_routes(app)
+    except Exception as e:
+        print(f'  ⚠ NISC onboarding failed to load, continuing without it: {e}')
+
 if __name__ == '__main__':
     if LOCAL_NO_AUTH:
         print('\n  ⚠ OPSHUB_LOCAL_NO_AUTH is on — Google SSO is BYPASSED.')
