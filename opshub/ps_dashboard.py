@@ -54,8 +54,8 @@ BII_OPEN_JQL = (
     'AND reporter = 712020:c61697c5-092e-451f-b392-f3f947c61023 AND status != "Under investigation")'
 )
 
-# Product Support team (Jira account ids). Owner tables show only these people, plus
-# unassigned tickets; anyone from another team is left out. Update when the team changes.
+# Product Support + Customer Success (Jira account ids). The owner table shows only these people,
+# plus unassigned tickets; anyone from another team is left out. Update when the team changes.
 PS_TEAM = {
     '712020:c61697c5-092e-451f-b392-f3f947c61023': 'Ranjeet Verma',
     '632800d4140ba0bf6517ab2d': 'Atul Kathavate',
@@ -68,6 +68,17 @@ PS_TEAM = {
     '6180c65c860f78006b96c59d': 'Jithin Jose',
     '712020:a7ba23ce-8dbc-4e62-b3f7-d53840a49256': 'Himangshu Borah',
     '712020:26df4089-a4d0-4dff-88fa-9bf5ff8a1978': 'Muni Yaswanth Pasupulati',
+    # Customer Success (CSMs) -- they raise and follow up tickets with Product Support
+    '5fa0e1d89e35e50068a0ec05': 'Hannah Courtney',
+    '712020:f443f614-fa37-4cb3-9836-3a5d1e03a0b9': 'Katrina Edgington',
+    '712020:dd82ec8d-1870-4c1f-b48d-bb982eb8d062': 'Janette Sticher',
+    '61f0035b6fa12a007043ee26': 'Jordan Ardakanian',
+    '712020:334f4344-82d4-499a-b90b-13afa9202e5f': 'Sylara Marie Cruz',
+    '712020:7c5db143-9254-4de0-9535-02ca81d9ff70': 'Zachary Miles',
+    '712020:49f12c8d-9b17-4299-bee7-985de882db05': 'Caleb Longbons',
+    '712020:7acce927-fefa-45c6-a2a4-4fa1a54c75ce': 'Keelin Kelly',
+    '636a1dcbc383ad8421463ffa': 'Erlind Dhami',
+    '63617d3476b91b62562f3d4c': 'Meredith Mcgowan',
 }
 PS_TEAM_CLAUSE = ' AND (assignee in (%s) OR assignee is EMPTY)' % ','.join('"%s"' % i for i in PS_TEAM)
 
