@@ -2580,6 +2580,29 @@ function psdOwners(site, ow) {
     <div class="psd-body">${inner}</div></details>`;
 }
 
+// Tickets grouped by assignee for one section (Action Needed / Pending): a collapsible list per person
+function psdByAssignee(site, fs, key, title) {
+  const seen = {}, by = {};
+  fs.forEach(f => (f.issues || []).forEach(i => {
+    if (seen[i.key]) return; seen[i.key] = 1;
+    (by[i.assignee] || (by[i.assignee] = { id: i.assigneeId || '', issues: [] })).issues.push(i);
+  }));
+  const people = Object.entries(by).sort((a, b) => b[1].issues.length - a[1].issues.length);
+  const ids = fs.map(f => f.id).join(',');
+  const own = (id) => id ? ` AND assignee = "${id}"` : ' AND assignee is EMPTY';
+  const k = 'a' + key;
+  const open = k in psd.open ? psd.open[k] : false;
+  const groups = people.map(([name, o]) => {
+    const gk = k + '|' + name;
+    const gopen = gk in psd.open ? psd.open[gk] : false;
+    const url = psdJqlUrl(site, `filter in (${ids})${own(o.id)}`);
+    return `<details class="psd-sec" data-k="${psdEsc(gk)}"${gopen ? ' open' : ''}><summary>${psdEsc(name)}<span class="psd-pill"><a href="${psdEsc(url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${o.issues.length}</a></span></summary>
+      ${psdTable(site, { id: gk, count: o.issues.length, issues: o.issues, error: null, url })}</details>`;
+  }).join('');
+  return `<details class="psd-sec wide" data-k="${k}"${open ? ' open' : ''}><summary>${psdEsc(title)}<span class="psd-pill">${people.length} people</span></summary>
+    <div style="padding:8px">${groups || '<div class="psd-empty">No tickets.</div>'}</div></details>`;
+}
+
 function psdRender() {
   const d = psd.data;
   if (!d) return;
@@ -2595,10 +2618,10 @@ function psdRender() {
     let extra = '';
     if (sec.id === 'action') {
       const pr = fs.filter(f => /^Action –/.test(f.name));
-      extra = psdMatrix(site, 'Owner workload — action', pr, 'action');
+      extra = psdMatrix(site, 'Owner workload — action', pr, 'action') + psdByAssignee(site, pr, 'action', 'Tickets by assignee — action');
     } else if (sec.id === 'pending') {
       const pr = fs.filter(f => /^Pending –/.test(f.name));
-      extra = psdMatrix(site, 'Owner workload — pending', pr, 'pending');
+      extra = psdMatrix(site, 'Owner workload — pending', pr, 'pending') + psdByAssignee(site, pr, 'pending', 'Tickets by assignee — pending');
     }
     const lists = [extra].concat(fs.map(f => psdSec(site, f, f.count > 25))).join('');
     const mk = 'S' + sec.id;
