@@ -5,6 +5,11 @@ Runs the Jira filters behind the original dashboard
 (https://bidgely.atlassian.net/jira/dashboards/21793) and returns tickets + counts
 as JSON. server.py exposes it at GET /api/ps-dashboard.
 
+Besides the filter lists it also builds the "All open tickets by owner" table:
+every open ticket in the All SD Tickets filter per assignee, split into
+Incident / Service Request / Utility Task / Other, plus each person's count of
+open tickets on all other boards ("internal").
+
 Config (env vars — add to the `opshub-secrets` Kubernetes secret, which the
 deployment already loads with envFrom):
     JIRA_EMAIL   - Atlassian account email the API token belongs to
@@ -21,22 +26,26 @@ import time
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 
 import requests
-from urllib.parse import quote
 
 log = logging.getLogger(__name__)
 
 JIRA_SITE = os.environ.get('JIRA_SITE', 'https://bidgely.atlassian.net').rstrip('/')
 CACHE_TTL = 30             # seconds a result is reused for everyone
 MIN_FORCE_SECONDS = 5      # "Refresh now" can't hit Jira more often than this
+INTERNAL_TTL = 300         # per-person "other boards" counts change slowly: refresh every 5 min
 PAGE_SIZE = 100
-MAX_ISSUES = 500           # per filter; the count stays exact beyond this
+MAX_ISSUES = 500           # per list; counts stay exact beyond this
 HTTP_TIMEOUT = 25
-FIELDS = ['summary', 'priority', 'status', 'assignee', 'created']
+FIELDS = ['summary', 'priority', 'status', 'assignee', 'created', 'issuetype']
 
-# section -> order on the page. Filter ids are the saved Jira filters used by the
-# original dashboard.
+SD_FILTER = '(ranjeet) All SD Tickets'
+JQL_SD = 'filter in ("%s")' % SD_FILTER
+JQL_OPEN = JQL_SD + ' AND statusCategory != Done'
+JQL_NOT_SD_OPEN = 'NOT ' + JQL_SD + ' AND statusCategory != Done'
+
 # Open BII incidents (project 19255), excluding ones pending on CSM/utility and the
 # automated BRE email-monitoring tickets. Same query as the "BII – Open" view.
 BII_OPEN_JQL = (
@@ -78,6 +87,8 @@ class NotConfigured(Exception):
 
 _cache = {'data': None, 'at': 0.0}
 _lock = threading.Lock()
+_internal = {}          # assigneeId -> (count, fetched_at)
+_internal_lock = threading.Lock()
 
 
 def _auth():
@@ -97,16 +108,54 @@ def _post(path, body, auth):
     return r.json()
 
 
+def _link(jql):
+    return '%s/issues/?jql=%s' % (JIRA_SITE, quote(jql, safe=''))
+
+
 def _row(issue):
     f = issue.get('fields') or {}
+    a = f.get('assignee') or {}
     return {
         'key': issue.get('key'),
         'summary': f.get('summary') or '',
         'priority': (f.get('priority') or {}).get('name') or '',
         'status': (f.get('status') or {}).get('name') or '',
-        'assignee': (f.get('assignee') or {}).get('displayName') or 'Unassigned',
+        'type': (f.get('issuetype') or {}).get('name') or '',
+        'assignee': a.get('displayName') or 'Unassigned',
+        'assigneeId': a.get('accountId') or '',
         'created': f.get('created'),
     }
+
+
+def _search_all(jql, auth):
+    """Return (rows, count, truncated). count stays exact even when rows are capped."""
+    issues, token, last = [], None, False
+    while len(issues) < MAX_ISSUES:
+        body = {'jql': jql, 'fields': FIELDS, 'maxResults': PAGE_SIZE}
+        if token:
+            body['nextPageToken'] = token
+        j = _post('/rest/api/3/search/jql', body, auth)
+        issues.extend(_row(i) for i in j.get('issues', []))
+        token = j.get('nextPageToken')
+        last = bool(j.get('isLast')) or not token
+        if last:
+            break
+    count, truncated = len(issues), not last
+    if truncated:
+        try:
+            count = int(_post('/rest/api/3/search/approximate-count', {'jql': jql}, auth).get('count', count))
+        except Exception:
+            log.warning('Jira count failed for: %s', jql[:80])
+    return issues, count, truncated
+
+
+def _count(jql, auth):
+    return int(_post('/rest/api/3/search/approximate-count', {'jql': jql}, auth).get('count', 0))
+
+
+def _err(e):
+    resp = getattr(e, 'response', None)
+    return 'Jira returned %s' % resp.status_code if resp is not None else 'Could not reach Jira'
 
 
 def _fetch_filter(flt, auth):
@@ -119,32 +168,87 @@ def _fetch_filter(flt, auth):
     out = {'id': flt.get('id') or flt['key'], 'url': url, 'name': flt['name'], 'section': flt['section'],
            'count': 0, 'issues': [], 'error': None, 'truncated': False}
     try:
-        issues, token, last = [], None, False
-        while len(issues) < MAX_ISSUES:
-            body = {'jql': jql, 'fields': FIELDS, 'maxResults': PAGE_SIZE}
-            if token:
-                body['nextPageToken'] = token
-            j = _post('/rest/api/3/search/jql', body, auth)
-            issues.extend(_row(i) for i in j.get('issues', []))
-            token = j.get('nextPageToken')
-            last = bool(j.get('isLast')) or not token
-            if last:
-                break
-        out['issues'] = issues
-        out['count'] = len(issues)
-        if not last:
-            # More tickets than we pull rows for: keep the headline number exact.
-            out['truncated'] = True
-            try:
-                out['count'] = int(_post('/rest/api/3/search/approximate-count', {'jql': jql}, auth).get('count', len(issues)))
-            except Exception:
-                log.warning('Jira count failed for filter %s', out['id'])
+        out['issues'], out['count'], out['truncated'] = _search_all(jql, auth)
     except Exception as e:
         # Never leak the token/URL: log the detail, show only a short reason.
         log.warning('PS dashboard: filter %s failed: %s', out['id'], e)
-        resp = getattr(e, 'response', None)
-        out['error'] = 'Jira returned %s' % resp.status_code if resp is not None else 'Could not reach Jira'
+        out['error'] = _err(e)
     return out
+
+
+def _internal_counts(ids, auth):
+    """Open tickets per person on boards outside the SD filter (cached INTERNAL_TTL)."""
+    now = time.time()
+    with _internal_lock:
+        stale = [i for i in ids if i not in _internal or now - _internal[i][1] > INTERNAL_TTL]
+
+    def one(i):
+        try:
+            return i, _count(JQL_NOT_SD_OPEN + ' AND assignee = "%s"' % i, auth)
+        except Exception as e:
+            log.warning('PS dashboard: internal count failed: %s', e)
+            return i, None
+
+    if stale:
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            for i, c in ex.map(one, stale):
+                if c is not None:
+                    with _internal_lock:
+                        _internal[i] = (c, time.time())
+    with _internal_lock:
+        return {i: _internal[i][0] for i in ids if i in _internal}
+
+
+def _own(aid):
+    return ' AND assignee = "%s"' % aid if aid else ' AND assignee is EMPTY'
+
+
+def _fetch_owners(auth):
+    """All open SD tickets per assignee, split by type, + their other-board counts."""
+    issues, total, truncated = _search_all(JQL_OPEN, auth)
+    by = {}
+    for t in issues:
+        o = by.setdefault(t['assigneeId'], {
+            'assignee': t['assignee'], 'assigneeId': t['assigneeId'],
+            'incident': 0, 'sr': 0, 'utility_task': 0, 'other': 0, 'total': 0})
+        k = {'Incident': 'incident', 'Service Request': 'sr', 'Utility Task': 'utility_task'}.get(t['type'], 'other')
+        o[k] += 1
+        o['total'] += 1
+    owners = sorted(by.values(), key=lambda o: (-o['total'], o['assignee']))
+    ids = [o['assigneeId'] for o in owners if o['assigneeId']]
+    internal = _internal_counts(ids, auth) if ids else {}
+
+    def with_links(o, base_jql, internal_jql, internal_count):
+        o = dict(o)
+        o['internal'] = internal_count
+        o['links'] = {
+            'incident': _link(base_jql + ' AND issuetype = "Incident"'),
+            'sr': _link(base_jql + ' AND issuetype = "Service Request"'),
+            'utility_task': _link(base_jql + ' AND issuetype = "Utility Task"'),
+            'other': _link(base_jql + ' AND issuetype not in ("Incident","Service Request","Utility Task")'),
+            'total': _link(base_jql),
+            'internal': _link(internal_jql) if internal_jql else None,
+        }
+        return o
+
+    rows = []
+    for o in owners:
+        aid = o['assigneeId']
+        rows.append(with_links(o, JQL_OPEN + _own(aid),
+                               JQL_NOT_SD_OPEN + _own(aid) if aid else None,
+                               internal.get(aid) if aid else None))
+    all_row = {'assignee': 'All owners', 'assigneeId': '',
+               'incident': sum(o['incident'] for o in owners), 'sr': sum(o['sr'] for o in owners),
+               'utility_task': sum(o['utility_task'] for o in owners), 'other': sum(o['other'] for o in owners),
+               'total': sum(o['total'] for o in owners)}
+    if ids:
+        id_list = ','.join('"%s"' % i for i in ids)
+        all_internal_jql = JQL_NOT_SD_OPEN + ' AND assignee in (%s)' % id_list
+        all_internal = sum(internal.get(i, 0) for i in ids)
+    else:
+        all_internal_jql, all_internal = None, None
+    return {'rows': rows, 'all': with_links(all_row, JQL_OPEN, all_internal_jql, all_internal),
+            'total': total, 'truncated': truncated, 'error': None}
 
 
 def _fetch_all():
@@ -153,7 +257,12 @@ def _fetch_all():
         results = list(ex.map(lambda f: _fetch_filter(f, auth), FILTERS))
     if all(r['error'] for r in results):
         raise RuntimeError(results[0]['error'])
-    return {'site': JIRA_SITE, 'updated': int(time.time() * 1000), 'filters': results}
+    try:
+        owners = _fetch_owners(auth)
+    except Exception as e:
+        log.warning('PS dashboard: owners table failed: %s', e)
+        owners = {'rows': [], 'all': None, 'total': 0, 'truncated': False, 'error': _err(e)}
+    return {'site': JIRA_SITE, 'updated': int(time.time() * 1000), 'filters': results, 'owners': owners}
 
 
 def get_data(force=False):
