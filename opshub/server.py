@@ -161,7 +161,7 @@ PS_EMAILS = {
     'gtarasia@bidgely.com',
     'hemant@bidgely.com',
     'pshetty@bidgely.com',
-    'vishnuj@bidgely.com',
+    'hborah@bidgely.com',
 }
 
 def resolve_role(email):
