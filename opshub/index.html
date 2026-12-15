@@ -1381,6 +1381,7 @@
     <div class="page-header">
       <div class="page-title">Seasonal Email</div>
       <div class="page-sub">Schedule a summer or winter seasonal email — builds the script and user list, opens the Utils PR, then runs the Jenkins job</div>
+      <div id="se-conn" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;font-family:var(--mono);font-size:11px;"></div>
     </div>
 
     <div class="card" style="margin-bottom:20px;border-color:rgba(245,166,35,0.3);">
@@ -5786,9 +5787,24 @@ async function seLoad() {
       seConfig = await seCall('/api/seasonal/config');
       document.getElementById('se-btn-create').textContent = seConfig.modes.github ? 'Create PR' : 'Create Files';
       seStarburstHint();
+      seShowConnections();
     }
   } catch (e) { seMsg('bad', `Couldn’t load Seasonal Email settings: ${e.message}`); }
   seLoadRuns();
+}
+
+// One line under the title: which steps OpsHub does itself and which are by hand.
+function seShowConnections() {
+  const el = document.getElementById('se-conn');
+  if (!el || !seConfig) return;
+  const m = seConfig.modes || {};
+  const chip = (on, label, onText, offText) =>
+    `<span title="${seEsc(on ? onText : offText)}" style="padding:2px 9px;border-radius:10px;border:1px solid ${on ? 'rgba(62,207,142,0.4)' : 'var(--border2)'};color:${on ? 'var(--success)' : 'var(--muted)'};">${on ? '●' : '○'} ${seEsc(label)}: ${on ? 'connected' : 'manual'}</span>`;
+  el.innerHTML = (seConfig.dry_run ? '<span style="padding:2px 9px;border-radius:10px;border:1px solid var(--warn);color:var(--warn);">DRY RUN</span>' : '')
+    + chip(m.jenkins, 'Jenkins', 'OpsHub triggers the run-script job itself', 'OpsHub shows the parameters to copy into Jenkins')
+    + chip(m.github, 'GitHub PR', 'OpsHub creates the branch and PR to master', 'Download the files and raise the PR by hand')
+    + chip(seConfig.auto_merge, 'Auto-merge', 'Merges to master by itself once validation passes', 'Click Merge to master on the run')
+    + chip(m.jira, 'Jira', 'Ticket checked and updated at each step', 'Ticket format is checked only');
 }
 
 function seSelectEnv(code) {
@@ -5978,7 +5994,7 @@ async function sePreview() {
     : 'Reading the uploaded list…');
   try {
     const d = await seCall('/api/seasonal/preview', { method: 'POST', body: seForm() });
-    const row = (k, v) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px solid rgba(var(--fg-rgb),0.05);"><span style="color:var(--muted);">${k}</span><span style="font-family:var(--mono);text-align:right;word-break:break-all;">${seEsc(v)}</span></div>`;
+    const row = (k, v) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.05);"><span style="color:var(--muted);">${k}</span><span style="font-family:var(--mono);text-align:right;word-break:break-all;">${seEsc(v)}</span></div>`;
     const warns = [...(d.ticket.warnings || [])];
     if (d.duplicates) warns.push(`${seFmt(d.duplicates)} duplicate UUIDs will be removed.`);
     if (d.invalid_count) warns.push(`${seFmt(d.invalid_count)} lines aren’t UUIDs and will be skipped (e.g. ${d.invalid_sample.join(', ')}).`);
@@ -6042,7 +6058,7 @@ function seTrack(r) {
     const done = s === 'SUCCESS' || (idx >= 0 && i < idx), now = i === idx && s !== 'SUCCESS';
     const style = done ? 'background:rgba(62,207,142,0.12);color:var(--success);border-color:rgba(62,207,142,0.3);'
                : now ? 'color:var(--accent2);border-color:var(--accent2);font-weight:600;' : 'color:var(--muted);';
-    return `<span style="font-size:10.5px;font-family:var(--mono);padding:2px 8px;border:1px solid rgba(var(--fg-rgb),0.1);border-radius:4px;${style}">${label}</span>`;
+    return `<span style="font-size:10.5px;font-family:var(--mono);padding:2px 8px;border:1px solid rgba(255,255,255,0.1);border-radius:4px;${style}">${label}</span>`;
   }).join('') + (failed ? `<span style="font-size:10.5px;font-family:var(--mono);padding:2px 8px;border:1px solid rgba(255,90,90,0.4);border-radius:4px;color:var(--danger);font-weight:600;">${state}</span>` : '') + `</div>`;
 }
 
@@ -6077,7 +6093,7 @@ function seRunHTML(r) {
         <button class="btn se-btn-primary btn-sm" data-act="mark-ok">Mark Scheduled</button>
         <button class="btn btn-outline btn-sm" data-act="mark-fail">Mark Failed</button></div></div>`;
   }
-  return `<div class="se-run" data-id="${id}" style="padding:12px 0;border-top:1px solid rgba(var(--fg-rgb),0.06);color:inherit;">
+  return `<div class="se-run" data-id="${id}" style="padding:12px 0;border-top:1px solid rgba(255,255,255,0.06);color:inherit;">
     <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
       <div><b>${seEsc(r.pilot_name)}</b> · ${seEsc(seSeason(r.event_type))} · ${seFmt(r.user_count)} users · ${seEsc(r.env)}</div>
       <div style="font-family:var(--mono);font-size:11px;color:var(--muted);">${seEsc(r.ticket)}</div>
@@ -6143,10 +6159,10 @@ function seAuditHTML(r) {
   ].filter(Boolean);
   const steps = (r.history || []).slice().reverse().map(h =>
     `<div style="display:flex;gap:10px;padding:3px 0;"><span style="color:var(--muted);white-space:nowrap;">${seEsc(when(h.at))}</span><span>${seEsc(h.msg)}</span></div>`).join('');
-  return `<div style="border:1px solid rgba(var(--fg-rgb),0.08);border-radius:8px;padding:10px 12px;font-size:11.5px;">
+  return `<div style="border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:10px 12px;font-size:11.5px;">
     <div style="font-family:var(--mono);line-height:1.8;">${facts.map(([k, v]) =>
       `<div><span style="color:var(--muted);display:inline-block;min-width:170px;">${seEsc(k)}</span>${seEsc(v)}</div>`).join('')}</div>
-    <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(var(--fg-rgb),0.06);">
+    <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);">
       <div style="color:var(--muted);text-transform:uppercase;letter-spacing:.04em;font-size:10.5px;margin-bottom:4px;">History (newest first)</div>
       ${steps || '<span style="color:var(--muted);">No history recorded.</span>'}
     </div></div>`;
