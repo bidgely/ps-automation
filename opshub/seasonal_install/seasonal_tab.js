@@ -25,9 +25,24 @@ async function seLoad() {
       seConfig = await seCall('/api/seasonal/config');
       document.getElementById('se-btn-create').textContent = seConfig.modes.github ? 'Create PR' : 'Create Files';
       seStarburstHint();
+      seShowConnections();
     }
   } catch (e) { seMsg('bad', `Couldn’t load Seasonal Email settings: ${e.message}`); }
   seLoadRuns();
+}
+
+// One line under the title: which steps OpsHub does itself and which are by hand.
+function seShowConnections() {
+  const el = document.getElementById('se-conn');
+  if (!el || !seConfig) return;
+  const m = seConfig.modes || {};
+  const chip = (on, label, onText, offText) =>
+    `<span title="${seEsc(on ? onText : offText)}" style="padding:2px 9px;border-radius:10px;border:1px solid ${on ? 'rgba(62,207,142,0.4)' : 'var(--border2)'};color:${on ? 'var(--success)' : 'var(--muted)'};">${on ? '●' : '○'} ${seEsc(label)}: ${on ? 'connected' : 'manual'}</span>`;
+  el.innerHTML = (seConfig.dry_run ? '<span style="padding:2px 9px;border-radius:10px;border:1px solid var(--warn);color:var(--warn);">DRY RUN</span>' : '')
+    + chip(m.jenkins, 'Jenkins', 'OpsHub triggers the run-script job itself', 'OpsHub shows the parameters to copy into Jenkins')
+    + chip(m.github, 'GitHub PR', 'OpsHub creates the branch and PR to master', 'Download the files and raise the PR by hand')
+    + chip(seConfig.auto_merge, 'Auto-merge', 'Merges to master by itself once validation passes', 'Click Merge to master on the run')
+    + chip(m.jira, 'Jira', 'Ticket checked and updated at each step', 'Ticket format is checked only');
 }
 
 function seSelectEnv(code) {
